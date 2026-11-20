@@ -1,0 +1,6 @@
+{
+  "name": "CraftMitra",
+  "description": "Direct-to-artisan marketplace connecting local Indian handicraft makers, rural workshops, and art galleries directly with buyers.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
