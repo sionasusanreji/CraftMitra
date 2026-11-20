@@ -1,85 +1,62 @@
-import React, { useMemo, useState } from 'react';
-import { Compass, MapPin, Navigation } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Compass, Loader2, MapPin, Navigation } from 'lucide-react';
 import { INDIAN_CITY_COORDS } from '../data/seedData';
+import { formatDistanceKm, getDistanceKm, type UserLocation } from '../utils/geolocation';
 import { LocalMapCanvas, type LocalMapPin } from './LocalMapCanvas';
 import type { Artisan } from '../types/craftmitra';
 
 interface LocalCraftMapProps {
   artisans: Artisan[];
+  userLocation: UserLocation;
+  isRequestingGps: boolean;
+  geoNotice: string | null;
+  onSelectCity: (cityKey: string) => void;
+  onRequestGps: () => void;
   onSelectArtisan: (artisan: Artisan) => void;
-}
-
-function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
 export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
   artisans,
+  userLocation,
+  isRequestingGps,
+  geoNotice,
+  onSelectCity,
+  onRequestGps,
   onSelectArtisan,
 }) => {
-  const [selectedCity, setSelectedCity] = useState<string>('Jaipur');
-  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number; label: string }>(
-    INDIAN_CITY_COORDS.Jaipur,
-  );
   const [radiusFilter, setRadiusFilter] = useState<'all' | '800' | '300'>('all');
   const [focusedArtisanId, setFocusedArtisanId] = useState<string>(artisans[0]?.id ?? '');
-  const [geoStatus, setGeoStatus] = useState<string | null>(null);
 
-  const handleUseMyLocation = () => {
-    if (!navigator.geolocation) {
-      setGeoStatus('Geolocation is unavailable in this browser. Pick a city from the selector.');
-      return;
-    }
-    setGeoStatus('Detecting your coordinates...');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setUserCoords({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          label: 'Your Live Location',
-        });
-        setSelectedCity('Live');
-        setGeoStatus(null);
-      },
-      () => {
-        setGeoStatus('Location access declined. Showing distances from selected city.');
-      },
-      { timeout: 6000 },
-    );
-  };
-
-  const handleCityChange = (cityKey: string) => {
-    setSelectedCity(cityKey);
-    const coords = INDIAN_CITY_COORDS[cityKey];
-    if (coords) {
-      setUserCoords(coords);
-      setGeoStatus(null);
-    }
-  };
-
-  const rankedArtisans = useMemo(() => {
+  const rankedAllArtisans = useMemo(() => {
     const withDistance = artisans.map((artisan) => ({
       artisan,
-      distanceKm: haversineKm(userCoords.lat, userCoords.lng, artisan.lat, artisan.lng),
+      distanceKm: getDistanceKm(
+        userLocation.lat,
+        userLocation.lng,
+        artisan.lat,
+        artisan.lng,
+      ),
     }));
     withDistance.sort((a, b) => a.distanceKm - b.distanceKm);
+    return withDistance;
+  }, [artisans, userLocation.lat, userLocation.lng]);
+
+  // Automatically highlight the closest artisan on the map when userLocation changes
+  useEffect(() => {
+    if (rankedAllArtisans.length > 0) {
+      setFocusedArtisanId(rankedAllArtisans[0].artisan.id);
+    }
+  }, [userLocation.lat, userLocation.lng, userLocation.isGpsActive, rankedAllArtisans]);
+
+  const rankedArtisans = useMemo(() => {
     if (radiusFilter === '300') {
-      return withDistance.filter((item) => item.distanceKm <= 300);
+      return rankedAllArtisans.filter((item) => item.distanceKm <= 300);
     }
     if (radiusFilter === '800') {
-      return withDistance.filter((item) => item.distanceKm <= 800);
+      return rankedAllArtisans.filter((item) => item.distanceKm <= 800);
     }
-    return withDistance;
-  }, [artisans, userCoords, radiusFilter]);
+    return rankedAllArtisans;
+  }, [rankedAllArtisans, radiusFilter]);
 
   const mapPins: LocalMapPin[] = useMemo(
     () =>
@@ -94,6 +71,18 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
     [artisans],
   );
 
+  const originForMap = useMemo(
+    () => ({
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+      label: userLocation.isGpsActive
+        ? `Live GPS (${userLocation.lat.toFixed(2)}, ${userLocation.lng.toFixed(2)})`
+        : INDIAN_CITY_COORDS[userLocation.city]?.label ?? userLocation.city,
+      isGpsActive: userLocation.isGpsActive,
+    }),
+    [userLocation],
+  );
+
   const radiusKm =
     radiusFilter === '300' ? 300 : radiusFilter === '800' ? 800 : null;
   const focusedArtisan = artisans.find((a) => a.id === focusedArtisanId) ?? artisans[0];
@@ -105,27 +94,23 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE7D8] pb-4">
           <div>
             <p className="text-xs font-medium text-[#6C5E52]">
-              Reference Origin · {userCoords.label}
+              Active Origin · {originForMap.label}
             </p>
             <h3 className="font-display text-xl font-semibold text-[#3E342B]">
               Interactive Craft Cluster Map
             </h3>
           </div>
-          <button
-            type="button"
-            onClick={handleUseMyLocation}
-            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3.5 py-2 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:text-[#8B5E3C]"
-          >
-            <Navigation className="h-3.5 w-3.5 text-[#8B5E3C]" />
-            <span>Use My Location</span>
-          </button>
+          {userLocation.isGpsActive && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2A6F68]/12 px-3 py-1 text-xs font-semibold text-[#2A6F68]">
+              <Navigation className="h-3 w-3" />
+              <span>GPS Active</span>
+            </span>
+          )}
         </div>
-
-        {geoStatus && <p className="mt-3 text-xs text-[#6C5E52]">{geoStatus}</p>}
 
         <div className="my-5 flex flex-1 flex-col">
           <LocalMapCanvas
-            origin={userCoords}
+            origin={originForMap}
             pins={mapPins}
             selectedPinId={focusedArtisanId}
             radiusKm={radiusKm}
@@ -153,30 +138,61 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
         )}
       </div>
 
-      {/* Right Column: Scrollable List of Nearby Studios/Galleries with Distance (km) & Craft Tags */}
+      {/* Right Column: City Fallback + GPS Control + Sorted Nearby Studios List */}
       <div className="flex flex-col rounded-2xl border border-[#DFD3BF] bg-white p-6 lg:col-span-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE7D8] pb-4">
-          <div className="flex items-center gap-2">
-            <Compass className="h-4 w-4 text-[#A3A17A]" />
-            <label htmlFor="city-selector" className="text-xs font-semibold text-[#6C5E52]">
-              City
-            </label>
-            <select
-              id="city-selector"
-              value={selectedCity}
-              onChange={(e) => handleCityChange(e.target.value)}
-              className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1.5 text-sm font-medium text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
-            >
-              {selectedCity === 'Live' && <option value="Live">Live GPS Coordinates</option>}
-              {Object.keys(INDIAN_CITY_COORDS).map((city) => (
-                <option key={city} value={city}>
-                  {city}
-                </option>
-              ))}
-            </select>
+        <div className="space-y-3 border-b border-[#EFE7D8] pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Compass className="h-4 w-4 text-[#A3A17A]" />
+              <label htmlFor="city-selector" className="text-xs font-semibold text-[#6C5E52]">
+                City
+              </label>
+              <select
+                id="city-selector"
+                value={userLocation.isGpsActive ? 'Live' : userLocation.city}
+                onChange={(e) => onSelectCity(e.target.value)}
+                className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1.5 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none sm:text-sm"
+              >
+                {userLocation.isGpsActive && (
+                  <option value="Live">Live GPS Coordinates</option>
+                )}
+                {Object.keys(INDIAN_CITY_COORDS).map((city) => (
+                  <option key={city} value={city}>
+                    {city}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={isRequestingGps}
+                onClick={onRequestGps}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                  userLocation.isGpsActive
+                    ? 'border-[#2A6F68] bg-[#2A6F68] text-white'
+                    : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C] hover:text-[#8B5E3C]'
+                }`}
+              >
+                {isRequestingGps ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Locating...</span>
+                  </>
+                ) : (
+                  <>
+                    <Navigation className="h-3.5 w-3.5" />
+                    <span>Use My GPS Location</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 rounded-lg bg-[#E9DDC8] p-1">
+          {geoNotice && (
+            <p className="text-xs text-[#6C5E52]">{geoNotice}</p>
+          )}
+
+          <div className="flex items-center gap-1 self-start rounded-lg bg-[#E9DDC8] p-1">
             {[
               { id: 'all', label: 'All India' },
               { id: '800', label: '< 800 km' },
@@ -198,12 +214,12 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
           </div>
         </div>
 
-        {/* Scrollable Nearby Artisan Studios List */}
+        {/* Scrollable Nearby Artisan Studios List (Sorted Closest First) */}
         <div className="mt-4 max-h-[450px] flex-1 space-y-3 overflow-y-auto pr-1">
           {rankedArtisans.length === 0 ? (
             <div className="rounded-xl border border-[#DFD3BF] bg-[#F7F2E8] p-8 text-center">
               <p className="text-sm font-medium text-[#3E342B]">
-                No workshops within {radiusFilter} km of {userCoords.label}.
+                No workshops within {radiusFilter} km of {originForMap.label}.
               </p>
               <button
                 type="button"
@@ -241,7 +257,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                     <div className="shrink-0 text-right">
                       <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-[#8B5E3C]">
                         <MapPin className="h-3.5 w-3.5" />
-                        {distanceKm.toLocaleString('en-IN')} km
+                        {formatDistanceKm(distanceKm)}
                       </span>
                     </div>
                   </div>

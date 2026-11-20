@@ -258,7 +258,7 @@ export const SEED_PRODUCTS: Product[] = [
       ],
     },
     threeDConfig: {
-      shape: 'plate',
+      shape: 'textile',
       materialType: 'wood',
       patternMotif: 'geometric',
       primaryHex: '#1D3557',
@@ -350,7 +350,7 @@ export const SEED_PRODUCTS: Product[] = [
       ],
     },
     threeDConfig: {
-      shape: 'plate',
+      shape: 'canvas',
       materialType: 'terracotta',
       patternMotif: 'floral',
       primaryHex: '#A63A2B',
@@ -537,7 +537,7 @@ export const SEED_PRODUCTS: Product[] = [
       ],
     },
     threeDConfig: {
-      shape: 'plate',
+      shape: 'canvas',
       materialType: 'terracotta',
       patternMotif: 'floral',
       primaryHex: '#FAF3E3',
@@ -584,7 +584,7 @@ export const SEED_PRODUCTS: Product[] = [
       ],
     },
     threeDConfig: {
-      shape: 'plate',
+      shape: 'tote',
       materialType: 'wood',
       patternMotif: 'geometric',
       primaryHex: '#1D3557',

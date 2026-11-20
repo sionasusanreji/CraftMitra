@@ -2,13 +2,59 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Eye, EyeOff, RotateCcw, Sun, Moon, RefreshCw } from 'lucide-react';
-import type { ThreeDConfig } from '../types/craftmitra';
+import {
+  Eye,
+  EyeOff,
+  Lightbulb,
+  RefreshCw,
+  RotateCcw,
+  Sun,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { ThreeDConfig, ThreeDMotif } from '../types/craftmitra';
+
+export type StudioLightingPreset = 'golden_hour' | 'gallery_spotlight' | 'soft_daylight';
 
 interface Craft3DViewerProps {
   config: ThreeDConfig;
   title?: string;
   heightClass?: string;
+  showLightingPresets?: boolean;
+  defaultLightingPreset?: StudioLightingPreset;
+  onLampGlowChange?: (enabled: boolean) => void;
+}
+
+function normalizeMotifKey(motif: ThreeDMotif): string {
+  switch (motif) {
+    case 'floral':
+      return 'madhubani';
+    case 'geometric':
+      return 'jaipuri';
+    case 'tribal':
+      return 'warli';
+    case 'wave':
+      return 'kalamkari';
+    default:
+      return motif;
+  }
+}
+
+function normalizeUVsToUnitBox(geometry: THREE.BufferGeometry): void {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  const uv = geometry.attributes.uv;
+  const pos = geometry.attributes.position;
+  if (!box || !uv || !pos) return;
+
+  const sizeX = Math.max(0.001, box.max.x - box.min.x);
+  const sizeY = Math.max(0.001, box.max.y - box.min.y);
+  for (let i = 0; i < pos.count; i += 1) {
+    const u = (pos.getX(i) - box.min.x) / sizeX;
+    const v = (pos.getY(i) - box.min.y) / sizeY;
+    uv.setXY(i, u, v);
+  }
+  uv.needsUpdate = true;
 }
 
 function createProceduralMotifTexture(
@@ -20,106 +66,335 @@ function createProceduralMotifTexture(
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = config.primaryHex || '#F5F2EB';
+  const baseHex = config.primaryHex || '#FAF6F0';
+  const accentHex = config.accentHex || '#B8860B';
+  const secondaryHex = config.secondaryHex || accentHex;
+
+  ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle hand-crafted mineral grain
-  for (let i = 0; i < 1600; i++) {
-    const x = (i * 73) % 512;
-    const y = (i * 137) % 512;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(24,23,21,0.04)';
-    ctx.fillRect(x, y, 2, 2);
-  }
-
-  // Horizontal artisan bands
-  ctx.fillStyle = config.secondaryHex || '#8B5E3C';
-  ctx.fillRect(0, 44, 512, 16);
-  ctx.fillRect(0, 452, 512, 16);
-
-  ctx.strokeStyle = config.accentHex || '#8B5E3C';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(0, 74);
-  ctx.lineTo(512, 74);
-  ctx.moveTo(0, 438);
-  ctx.lineTo(512, 438);
-  ctx.stroke();
-
-  if (config.patternMotif === 'floral') {
-    for (let x = 48; x < 512; x += 96) {
-      for (let y = 148; y <= 364; y += 108) {
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.fillStyle = config.secondaryHex;
-        for (let p = 0; p < 6; p++) {
-          ctx.rotate(Math.PI / 3);
-          ctx.beginPath();
-          ctx.ellipse(0, 18, 7, 15, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.fillStyle = config.accentHex;
-        ctx.beginPath();
-        ctx.arc(0, 0, 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    }
-  } else if (config.patternMotif === 'geometric') {
-    for (let x = 32; x < 512; x += 64) {
-      for (let y = 128; y < 400; y += 64) {
-        ctx.strokeStyle = config.secondaryHex;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(x, y - 22);
-        ctx.lineTo(x + 22, y);
-        ctx.lineTo(x, y + 22);
-        ctx.lineTo(x - 22, y);
-        ctx.closePath();
-        ctx.stroke();
-
-        ctx.fillStyle = config.accentHex;
-        ctx.beginPath();
-        ctx.arc(x, y, 5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  } else if (config.patternMotif === 'tribal') {
-    ctx.strokeStyle = config.secondaryHex;
-    ctx.lineWidth = 4;
-    for (let y = 120; y < 410; y += 44) {
+  // Subtle tactile surface texture based on surfaceFinish / materialType
+  const finish = config.surfaceFinish;
+  if (finish === 'raw_handloom') {
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 512; i += 6) {
       ctx.beginPath();
-      for (let x = 0; x <= 512; x += 32) {
-        const yPos = y + (x % 64 === 0 ? -12 : 12);
-        if (x === 0) ctx.moveTo(x, yPos);
-        else ctx.lineTo(x, yPos);
-      }
+      ctx.moveTo(0, i);
+      ctx.lineTo(512, i);
       ctx.stroke();
     }
-    ctx.fillStyle = config.accentHex;
-    for (let x = 32; x < 512; x += 64) {
+    ctx.strokeStyle = 'rgba(35,31,32,0.06)';
+    for (let i = 0; i < 512; i += 8) {
       ctx.beginPath();
-      ctx.arc(x, 256, 9, 0, Math.PI * 2);
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, 512);
+      ctx.stroke();
+    }
+  } else if (finish === 'hammered_brass' || config.materialType === 'brass') {
+    for (let i = 0; i < 900; i += 1) {
+      const x = (i * 97) % 512;
+      const y = (i * 151) % 512;
+      const r = 4 + (i % 5);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,248,220,0.09)' : 'rgba(40,25,5,0.07)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
     }
-  } else {
-    // Coastal Wave
-    for (let y = 125; y <= 395; y += 45) {
-      ctx.strokeStyle = y % 90 === 0 ? config.accentHex : config.secondaryHex;
-      ctx.lineWidth = 5;
+  } else if (finish === 'polished_rosewood') {
+    ctx.strokeStyle = 'rgba(30,14,6,0.12)';
+    ctx.lineWidth = 2;
+    for (let y = 0; y < 512; y += 10) {
       ctx.beginPath();
-      for (let x = 0; x <= 512; x += 16) {
-        const wy = y + Math.sin((x / 512) * Math.PI * 6) * 14;
+      for (let x = 0; x <= 512; x += 32) {
+        const wy = y + Math.sin(x * 0.02 + y * 0.04) * 4;
         if (x === 0) ctx.moveTo(x, wy);
         else ctx.lineTo(x, wy);
       }
       ctx.stroke();
     }
+  } else {
+    for (let i = 0; i < 1600; i += 1) {
+      const x = (i * 73) % 512;
+      const y = (i * 137) % 512;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(24,23,21,0.04)';
+      ctx.fillRect(x, y, 2, 2);
+    }
   }
 
+  const motifKey = normalizeMotifKey(config.patternMotif);
+
+  if (motifKey !== 'none') {
+    // Artisan top & bottom framing bands
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(0, 28, 512, 12);
+    ctx.fillRect(0, 472, 512, 12);
+    ctx.strokeStyle = secondaryHex;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 50);
+    ctx.lineTo(512, 50);
+    ctx.moveTo(0, 462);
+    ctx.lineTo(512, 462);
+    ctx.stroke();
+  }
+
+  if (motifKey === 'warli') {
+    // Warli tribal figures + sun & chevron triangles
+    ctx.strokeStyle = accentHex;
+    ctx.fillStyle = accentHex;
+    ctx.lineWidth = 3.5;
+    for (let x = 64; x < 512; x += 128) {
+      for (let y = 148; y <= 368; y += 140) {
+        // Upper & lower triangles (hour-glass torso)
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - 20, y - 28);
+        ctx.lineTo(x + 20, y - 28);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - 22, y + 30);
+        ctx.lineTo(x + 22, y + 30);
+        ctx.closePath();
+        ctx.fill();
+
+        // Head & limbs
+        ctx.beginPath();
+        ctx.arc(x, y - 40, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(x - 18, y - 24);
+        ctx.lineTo(x - 32, y - 40);
+        ctx.moveTo(x + 18, y - 24);
+        ctx.lineTo(x + 32, y - 40);
+        ctx.moveTo(x - 12, y + 30);
+        ctx.lineTo(x - 16, y + 52);
+        ctx.moveTo(x + 12, y + 30);
+        ctx.lineTo(x + 16, y + 52);
+        ctx.stroke();
+      }
+    }
+    // Zigzag tribal divider
+    ctx.beginPath();
+    for (let x = 0; x <= 512; x += 32) {
+      const zy = 256 + (x % 64 === 0 ? -12 : 12);
+      if (x === 0) ctx.moveTo(x, zy);
+      else ctx.lineTo(x, zy);
+    }
+    ctx.stroke();
+  } else if (motifKey === 'madhubani') {
+    // Double-line Kachni floral lotus & leaves
+    for (let x = 64; x < 512; x += 128) {
+      for (let y = 148; y <= 372; y += 116) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.strokeStyle = accentHex;
+        ctx.lineWidth = 3;
+        for (let p = 0; p < 8; p += 1) {
+          ctx.rotate(Math.PI / 4);
+          ctx.beginPath();
+          ctx.ellipse(0, 24, 9, 18, 0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = accentHex;
+          ctx.beginPath();
+          ctx.arc(0, 26, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fillStyle = accentHex;
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  } else if (motifKey === 'jaipuri') {
+    // Jaipuri Sanganeri diamond lattice + rosette centers
+    for (let x = 42; x < 512; x += 85) {
+      for (let y = 110; y < 420; y += 85) {
+        ctx.strokeStyle = accentHex;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x, y - 34);
+        ctx.lineTo(x + 34, y);
+        ctx.lineTo(x, y + 34);
+        ctx.lineTo(x - 34, y);
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.fillStyle = accentHex;
+        for (let k = 0; k < 4; k += 1) {
+          const ang = (k * Math.PI) / 2;
+          ctx.beginPath();
+          ctx.ellipse(
+            x + Math.cos(ang) * 11,
+            y + Math.sin(ang) * 11,
+            5,
+            9,
+            ang,
+            0,
+            Math.PI * 2,
+          );
+          ctx.fill();
+        }
+      }
+    }
+  } else if (motifKey === 'paisley') {
+    // Flowing Kairi (Paisley) teardrops with scalloped dots
+    for (let x = 72; x < 512; x += 128) {
+      for (let y = 148; y <= 372; y += 116) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(-0.3);
+        ctx.strokeStyle = accentHex;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -34);
+        ctx.bezierCurveTo(32, -26, 36, 18, 8, 34);
+        ctx.bezierCurveTo(-18, 46, -34, 16, -20, -4);
+        ctx.bezierCurveTo(-10, -18, 8, -22, 0, -34);
+        ctx.stroke();
+
+        ctx.fillStyle = accentHex;
+        ctx.beginPath();
+        ctx.arc(0, 8, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(16, -22, 3, 0, Math.PI * 2);
+        ctx.arc(-18, 28, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  } else if (motifKey === 'kalamkari') {
+    // Tree-of-life Kalamkari creeping vines & blossoms
+    ctx.strokeStyle = accentHex;
+    ctx.fillStyle = accentHex;
+    ctx.lineWidth = 3.5;
+    for (let x = 64; x < 512; x += 128) {
+      ctx.beginPath();
+      for (let y = 70; y <= 442; y += 16) {
+        const vx = x + Math.sin(y * 0.035) * 22;
+        if (y === 70) ctx.moveTo(vx, y);
+        else ctx.lineTo(vx, y);
+      }
+      ctx.stroke();
+
+      for (let y = 110; y <= 410; y += 75) {
+        const vx = x + Math.sin(y * 0.035) * 22;
+        ctx.beginPath();
+        ctx.ellipse(vx + 18, y - 6, 14, 6, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(vx - 18, y + 14, 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  } else if (motifKey === 'gond') {
+    // Gond dots, parallel fine lines & rhythmic curves
+    ctx.strokeStyle = accentHex;
+    ctx.fillStyle = accentHex;
+    for (let y = 100; y <= 420; y += 80) {
+      for (let x = 48; x < 512; x += 96) {
+        ctx.lineWidth = 2.5;
+        for (let r = 12; r <= 30; r += 9) {
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI);
+          ctx.stroke();
+        }
+        for (let d = -24; d <= 24; d += 12) {
+          ctx.beginPath();
+          ctx.arc(x + d, y - 14, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  } else if (motifKey === 'ikat') {
+    // Feathered Ikat stepped warp-resist chevrons
+    ctx.fillStyle = accentHex;
+    for (let y = 84; y < 430; y += 56) {
+      for (let x = 0; x < 512; x += 64) {
+        for (let step = 0; step < 4; step += 1) {
+          const w = 44 - step * 10;
+          ctx.fillRect(x + (64 - w) / 2, y + step * 6, w, 4);
+        }
+      }
+    }
+  } else if (motifKey === 'mandala') {
+    // Concentric geometric lotus mandala medallions
+    for (let x = 128; x <= 384; x += 256) {
+      for (let y = 160; y <= 360; y += 200) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.strokeStyle = accentHex;
+        ctx.fillStyle = accentHex;
+        ctx.lineWidth = 2.8;
+        [24, 48, 72].forEach((r) => {
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+        });
+        for (let k = 0; k < 12; k += 1) {
+          ctx.rotate(Math.PI / 6);
+          ctx.beginPath();
+          ctx.moveTo(0, -24);
+          ctx.lineTo(8, -48);
+          ctx.lineTo(0, -72);
+          ctx.lineTo(-8, -48);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(0, -82, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+  } else if (motifKey === 'temple') {
+    // Traditional stepped Gopuram temple border triangles
+    ctx.fillStyle = accentHex;
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 3;
+    for (let x = 0; x < 512; x += 64) {
+      // Top temple spires pointing down
+      ctx.beginPath();
+      ctx.moveTo(x, 62);
+      ctx.lineTo(x + 32, 138);
+      ctx.lineTo(x + 64, 62);
+      ctx.closePath();
+      ctx.fill();
+
+      // Bottom temple spires pointing up
+      ctx.beginPath();
+      ctx.moveTo(x, 450);
+      ctx.lineTo(x + 32, 374);
+      ctx.lineTo(x + 64, 450);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Sacred middle lotus dots
+    for (let x = 32; x < 512; x += 64) {
+      ctx.beginPath();
+      ctx.arc(x, 256, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, 256, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const density = THREE.MathUtils.clamp(config.patternDensity ?? 1.0, 0.5, 2.5);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  if (config.shape === 'vase' || config.shape === 'lamp') {
+    texture.repeat.set(density * 1.6, density);
+  } else {
+    texture.repeat.set(density, density);
+  }
   texture.anisotropy = maxAnisotropy;
   texture.needsUpdate = true;
   return texture;
@@ -129,37 +404,51 @@ function buildCompositeCraftModel(
   config: ThreeDConfig,
   texture: THREE.CanvasTexture,
   isSoftwareGl: boolean,
+  lampGlowActive: boolean,
 ): THREE.Group {
   const group = new THREE.Group();
 
-  const isMetal = config.materialType === 'brass';
+  const isMetal =
+    config.materialType === 'brass' || config.surfaceFinish === 'hammered_brass';
   const isGlass = config.materialType === 'recycled_glass';
+  const isGlazed =
+    config.surfaceFinish === 'glazed_ceramic' || config.surfaceFinish === 'polished_rosewood';
+  const isHandloom = config.surfaceFinish === 'raw_handloom';
+
+  const roughness = THREE.MathUtils.clamp(config.finishRoughness, 0.08, 0.95);
+  const metalness = THREE.MathUtils.clamp(
+    config.finishMetalness ?? (isMetal ? 0.88 : 0.04),
+    0,
+    1,
+  );
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     map: texture,
     color: new THREE.Color('#FFFFFF'),
-    roughness: THREE.MathUtils.clamp(config.finishRoughness, 0.08, 0.9),
-    metalness: isMetal ? 0.88 : 0.04,
-    clearcoat: config.materialType === 'ceramic' || config.materialType === 'wood' ? 0.8 : 0.2,
-    clearcoatRoughness: 0.14,
-    transmission: isGlass && !isSoftwareGl ? 0.65 : 0,
+    roughness,
+    metalness,
+    clearcoat: isGlazed ? 0.92 : isHandloom ? 0 : 0.22,
+    clearcoatRoughness: 0.12,
+    sheen: isHandloom ? 0.8 : 0,
+    sheenRoughness: 0.75,
+    transmission: isGlass && !isSoftwareGl ? 0.6 : 0,
     transparent: isGlass && isSoftwareGl,
-    opacity: isGlass && isSoftwareGl ? 0.82 : 1,
+    opacity: isGlass && isSoftwareGl ? 0.84 : 1,
     ior: 1.52,
     thickness: 0.6,
-    anisotropy: isMetal ? 0.7 : 0,
+    anisotropy: isMetal ? 0.75 : 0,
   });
 
   const trimMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(config.accentHex || '#8B5E3C'),
-    roughness: isMetal ? 0.22 : Math.min(0.85, config.finishRoughness + 0.28),
-    metalness: isMetal || config.materialType === 'recycled_glass' ? 0.85 : 0.12,
+    color: new THREE.Color(config.accentHex || '#B8860B'),
+    roughness: isMetal ? 0.22 : Math.min(0.85, roughness + 0.22),
+    metalness: isMetal || config.materialType === 'recycled_glass' ? 0.84 : 0.16,
   });
 
   const darkFootMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(config.secondaryHex || '#8B5E3C'),
-    roughness: Math.min(0.92, config.finishRoughness + 0.35),
-    metalness: 0.08,
+    color: new THREE.Color(config.secondaryHex || config.accentHex || '#5C3A21'),
+    roughness: Math.min(0.92, roughness + 0.3),
+    metalness: isMetal ? 0.65 : 0.1,
   });
 
   const h = config.heightScale || 1;
@@ -173,7 +462,7 @@ function buildCompositeCraftModel(
     foot.castShadow = true;
     group.add(foot);
 
-    // 2. Lathe vessel body
+    // 2. Curved LatheGeometry vessel body
     const pts = [
       new THREE.Vector2(0.42 * w, 0.14),
       new THREE.Vector2(0.74 * w, 0.52 * h),
@@ -183,6 +472,7 @@ function buildCompositeCraftModel(
       new THREE.Vector2(0.38 * w, 2.15 * h),
     ];
     const bodyGeo = new THREE.LatheGeometry(pts, 48);
+    bodyGeo.computeVertexNormals();
     const body = new THREE.Mesh(bodyGeo, bodyMat);
     body.castShadow = true;
     body.receiveShadow = true;
@@ -203,50 +493,286 @@ function buildCompositeCraftModel(
     collar.position.y = 1.84 * h;
     group.add(collar);
   } else if (config.shape === 'lamp') {
-    // 1. Turned wooden/brass base plinth
-    const baseGeo = new THREE.CylinderGeometry(0.54 * w, 0.62 * w, 0.18, 36);
+    // 1. Carved LatheGeometry base
+    const basePts = [
+      new THREE.Vector2(0.01, 0),
+      new THREE.Vector2(0.64 * w, 0),
+      new THREE.Vector2(0.6 * w, 0.14),
+      new THREE.Vector2(0.44 * w, 0.24),
+      new THREE.Vector2(0.32 * w, 0.42),
+      new THREE.Vector2(0.14 * w, 0.55),
+    ];
+    const baseGeo = new THREE.LatheGeometry(basePts, 36);
     const base = new THREE.Mesh(baseGeo, trimMat);
-    base.position.y = 0.09;
     base.castShadow = true;
     group.add(base);
 
-    // 2. Central brass stem
-    const stemGeo = new THREE.CylinderGeometry(0.07, 0.1, 1.15 * h, 24);
+    // 2. Central carved stem
+    const stemGeo = new THREE.CylinderGeometry(0.075, 0.11, 0.85 * h, 24);
     const stem = new THREE.Mesh(stemGeo, trimMat);
-    stem.position.y = 0.18 + (1.15 * h) / 2;
+    stem.position.y = 0.45 + (0.85 * h) / 2;
     stem.castShadow = true;
     group.add(stem);
 
-    // 3. Bell/dome mosaic shade
+    // 3. Glowing lampshade (LatheGeometry)
+    const shadeMat = bodyMat.clone();
+    if (lampGlowActive) {
+      shadeMat.emissive = new THREE.Color('#FF9F38');
+      shadeMat.emissiveMap = texture;
+      shadeMat.emissiveIntensity = 0.48;
+    }
     const shadePts = [
-      new THREE.Vector2(0.88 * w, 1.05 * h),
-      new THREE.Vector2(0.76 * w, 1.48 * h),
-      new THREE.Vector2(0.45 * w, 1.92 * h),
-      new THREE.Vector2(0.22 * w, 2.12 * h),
+      new THREE.Vector2(0.92 * w, 1.05 * h),
+      new THREE.Vector2(0.8 * w, 1.48 * h),
+      new THREE.Vector2(0.54 * w, 1.92 * h),
+      new THREE.Vector2(0.36 * w, 2.08 * h),
     ];
-    const shadeGeo = new THREE.LatheGeometry(shadePts, 42);
-    const shade = new THREE.Mesh(shadeGeo, bodyMat);
+    const shadeGeo = new THREE.LatheGeometry(shadePts, 44);
+    const shade = new THREE.Mesh(shadeGeo, shadeMat);
     shade.castShadow = true;
     group.add(shade);
 
-    // 4. Warm emissive bulb core
+    // Shade top & bottom trim rings
+    const lowerShadeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.92 * w, 0.032, 14, 44),
+      trimMat,
+    );
+    lowerShadeRing.rotation.x = Math.PI / 2;
+    lowerShadeRing.position.y = 1.05 * h;
+    group.add(lowerShadeRing);
+
+    const upperShadeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.36 * w, 0.032, 14, 44),
+      trimMat,
+    );
+    upperShadeRing.rotation.x = Math.PI / 2;
+    upperShadeRing.position.y = 2.08 * h;
+    group.add(upperShadeRing);
+
+    // 4. Internal warm bulb + toggleable PointLight
     const bulbMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#FFF0B8'),
+      color: new THREE.Color(lampGlowActive ? '#FFF3C4' : '#9B9284'),
       emissive: new THREE.Color('#FFB84D'),
-      emissiveIntensity: 1.4,
-      roughness: 0.2,
+      emissiveIntensity: lampGlowActive ? 2.2 : 0,
+      roughness: 0.25,
     });
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 24, 24), bulbMat);
-    bulb.position.y = 1.42 * h;
+    bulb.position.y = 1.45 * h;
     group.add(bulb);
 
-    // 5. Top cap finial
-    const finial = new THREE.Mesh(new THREE.ConeGeometry(0.24 * w, 0.24, 28), darkFootMat);
-    finial.position.y = 2.22 * h;
+    if (lampGlowActive) {
+      const lanternGlow = new THREE.PointLight('#FFB347', 3.2, 6.5, 1.8);
+      lanternGlow.position.set(0, 1.45 * h, 0);
+      group.add(lanternGlow);
+    }
+
+    // 5. Finial cap
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 20), trimMat);
+    finial.position.y = 2.18 * h;
     finial.castShadow = true;
     group.add(finial);
+  } else if (config.shape === 'sculpture') {
+    // 1. Stepped Heritage Pedestal
+    const plinth1 = new THREE.Mesh(new THREE.BoxGeometry(1.5 * w, 0.18, 1.12 * w), darkFootMat);
+    plinth1.position.y = 0.09;
+    plinth1.castShadow = true;
+    group.add(plinth1);
+
+    const plinth2 = new THREE.Mesh(new THREE.BoxGeometry(1.24 * w, 0.14, 0.9 * w), trimMat);
+    plinth2.position.y = 0.25;
+    plinth2.castShadow = true;
+    group.add(plinth2);
+
+    // 2. Sculptural centerpiece body (curved LatheGeometry pillar/idol)
+    const idolPts = [
+      new THREE.Vector2(0.01, 0.32),
+      new THREE.Vector2(0.46 * w, 0.34),
+      new THREE.Vector2(0.56 * w, 0.72 * h),
+      new THREE.Vector2(0.44 * w, 1.16 * h),
+      new THREE.Vector2(0.5 * w, 1.38 * h),
+      new THREE.Vector2(0.28 * w, 1.56 * h),
+      new THREE.Vector2(0.01, 1.62 * h),
+    ];
+    const idolGeo = new THREE.LatheGeometry(idolPts, 36);
+    const idol = new THREE.Mesh(idolGeo, bodyMat);
+    idol.castShadow = true;
+    group.add(idol);
+
+    // 3. Sculpted Crest Head
+    const crest = new THREE.Mesh(new THREE.SphereGeometry(0.32 * w, 28, 28), bodyMat);
+    crest.position.y = 0.32 + 1.46 * h;
+    crest.castShadow = true;
+    group.add(crest);
+
+    // 4. Sweeping Curved Horns / Arch (TubeGeometry)
+    const archCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.62 * w, 0.32 + 1.72 * h, 0),
+      new THREE.Vector3(-0.34 * w, 0.32 + 1.44 * h, 0),
+      new THREE.Vector3(0, 0.32 + 1.38 * h, 0),
+      new THREE.Vector3(0.34 * w, 0.32 + 1.44 * h, 0),
+      new THREE.Vector3(0.62 * w, 0.32 + 1.72 * h, 0),
+    ]);
+    const hornsGeo = new THREE.TubeGeometry(archCurve, 36, 0.055 * w, 12, false);
+    const horns = new THREE.Mesh(hornsGeo, trimMat);
+    horns.castShadow = true;
+    group.add(horns);
+
+    // 5. Ceremonial Halo Ring behind figure
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.76 * w, 0.055, 16, 48), trimMat);
+    halo.position.set(0, 0.32 + 1.32 * h, -0.14);
+    halo.castShadow = true;
+    group.add(halo);
+
+    // 6. Ornamental Shoulder Collar
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.36 * w, 0.045, 12, 32), trimMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 0.32 + 1.18 * h;
+    group.add(collar);
+  } else if (config.shape === 'tote') {
+    // 1. ExtrudeGeometry 3D Tote Body with rounded corners & normalized UVs
+    const halfW = 0.68 * w;
+    const bodyH = 1.32 * h;
+    const r = 0.1;
+    const bagShape = new THREE.Shape();
+    bagShape.moveTo(-halfW + r, 0);
+    bagShape.lineTo(halfW - r, 0);
+    bagShape.quadraticCurveTo(halfW, 0, halfW, r);
+    bagShape.lineTo(halfW + 0.06 * w, bodyH - r);
+    bagShape.quadraticCurveTo(halfW + 0.06 * w, bodyH, halfW - r + 0.06 * w, bodyH);
+    bagShape.lineTo(-halfW + r - 0.06 * w, bodyH);
+    bagShape.quadraticCurveTo(-halfW - 0.06 * w, bodyH, -halfW - 0.06 * w, bodyH - r);
+    bagShape.lineTo(-halfW, r);
+    bagShape.quadraticCurveTo(-halfW, 0, -halfW + r, 0);
+
+    const bagGeo = new THREE.ExtrudeGeometry(bagShape, {
+      steps: 1,
+      depth: 0.46 * w,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.035,
+      bevelSegments: 3,
+    });
+    bagGeo.translate(0, 0.16, -0.23 * w);
+    normalizeUVsToUnitBox(bagGeo);
+
+    const bagBody = new THREE.Mesh(bagGeo, bodyMat);
+    bagBody.castShadow = true;
+    bagBody.receiveShadow = true;
+    group.add(bagBody);
+
+    // 2. Reinforced Gusset Base
+    const gusset = new THREE.Mesh(
+      new THREE.BoxGeometry(1.44 * w, 0.2, 0.56 * w),
+      darkFootMat,
+    );
+    gusset.position.y = 0.1;
+    gusset.castShadow = true;
+    group.add(gusset);
+
+    // 3. Front Stitched Artisan Pocket
+    const pocket = new THREE.Mesh(
+      new THREE.BoxGeometry(0.84 * w, 0.62 * h, 0.07),
+      trimMat,
+    );
+    pocket.position.set(0, 0.16 + 0.48 * h, 0.27 * w + 0.02);
+    pocket.castShadow = true;
+    group.add(pocket);
+
+    // 4. Twin Curved Shoulder Handles (TubeGeometry via CatmullRomCurve3)
+    const buildHandle = (zPos: number) => {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.36 * w, 0.16 + bodyH - 0.05, zPos),
+        new THREE.Vector3(-0.34 * w, 0.16 + bodyH + 0.42, zPos),
+        new THREE.Vector3(0, 0.16 + bodyH + 0.56, zPos),
+        new THREE.Vector3(0.34 * w, 0.16 + bodyH + 0.42, zPos),
+        new THREE.Vector3(0.36 * w, 0.16 + bodyH - 0.05, zPos),
+      ]);
+      const strapGeo = new THREE.TubeGeometry(curve, 32, 0.045, 12, false);
+      const strap = new THREE.Mesh(strapGeo, trimMat);
+      strap.castShadow = true;
+      return strap;
+    };
+
+    group.add(buildHandle(0.18 * w));
+    group.add(buildHandle(-0.18 * w));
+
+    // 5. Brass Strap Rivets
+    const rivetGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.03, 14);
+    rivetGeo.rotateX(Math.PI / 2);
+    [
+      [-0.36 * w, 0.25 * w],
+      [0.36 * w, 0.25 * w],
+      [-0.36 * w, -0.25 * w],
+      [0.36 * w, -0.25 * w],
+    ].forEach(([rx, rz]) => {
+      const rivet = new THREE.Mesh(rivetGeo, darkFootMat);
+      rivet.position.set(rx, 0.16 + bodyH - 0.08, rz);
+      group.add(rivet);
+    });
+  } else if (config.shape === 'textile') {
+    // 1. Solid 3D Woven Rug Slab (BoxGeometry, 0.06 thickness) lifted cleanly above the pedestal
+    //    Pedestal top is y = 0.00 and contact shadow is y = 0.005; slab sits at y = 0.08 (bottom at 0.05)
+    //    so there is zero coplanar overlap or Z-fighting during orbit rotation.
+    const slabW = 2.06 * w;
+    const slabH = 0.06;
+    const slabD = 1.3 * h;
+    const rugY = 0.08;
+
+    const rugGeo = new THREE.BoxGeometry(slabW, slabH, slabD);
+    const rugBody = new THREE.Mesh(rugGeo, bodyMat);
+    rugBody.position.set(0, rugY, 0);
+    rugBody.castShadow = true;
+    rugBody.receiveShadow = true;
+    group.add(rugBody);
+
+    // 2. Non-overlapping Selvedge Edge Rails (strictly outside slab bounds — zero coplanar intersection)
+    const railThickness = 0.048;
+    const railHeight = 0.064;
+
+    const longRailGeo = new THREE.BoxGeometry(slabW, railHeight, railThickness);
+    const frontRail = new THREE.Mesh(longRailGeo, trimMat);
+    frontRail.position.set(0, rugY, slabD / 2 + railThickness / 2);
+    frontRail.castShadow = true;
+    frontRail.receiveShadow = true;
+    group.add(frontRail);
+
+    const backRail = frontRail.clone();
+    backRail.position.z = -(slabD / 2 + railThickness / 2);
+    group.add(backRail);
+
+    const endRailGeo = new THREE.BoxGeometry(
+      railThickness,
+      railHeight,
+      slabD + railThickness * 2,
+    );
+    const leftEndRail = new THREE.Mesh(endRailGeo, trimMat);
+    leftEndRail.position.set(-(slabW / 2 + railThickness / 2), rugY, 0);
+    leftEndRail.castShadow = true;
+    leftEndRail.receiveShadow = true;
+    group.add(leftEndRail);
+
+    const rightEndRail = leftEndRail.clone();
+    rightEndRail.position.x = slabW / 2 + railThickness / 2;
+    group.add(rightEndRail);
+
+    // 3. Hand-knotted Fringe Tassels neatly attached outside the two short ends
+    const tasselLength = 0.18;
+    const tasselX = slabW / 2 + railThickness + tasselLength / 2;
+    const tasselGeo = new THREE.CylinderGeometry(0.016, 0.013, tasselLength, 10);
+    tasselGeo.rotateZ(Math.PI / 2);
+
+    for (let i = -5; i <= 5; i += 1) {
+      const zOffset = i * 0.112 * h;
+      const tasselL = new THREE.Mesh(tasselGeo, darkFootMat);
+      tasselL.position.set(-tasselX, rugY, zOffset);
+      tasselL.castShadow = true;
+      group.add(tasselL);
+
+      const tasselR = tasselL.clone();
+      tasselR.position.x = tasselX;
+      group.add(tasselR);
+    }
   } else if (config.shape === 'bowl') {
-    // 1. Foot pedestal
     const foot = new THREE.Mesh(
       new THREE.CylinderGeometry(0.55 * w, 0.48 * w, 0.18, 40),
       darkFootMat,
@@ -255,7 +781,6 @@ function buildCompositeCraftModel(
     foot.castShadow = true;
     group.add(foot);
 
-    // 2. Wide hand-turned bowl
     const bowlPts = [
       new THREE.Vector2(0.45 * w, 0.18),
       new THREE.Vector2(0.92 * w, 0.48 * h),
@@ -271,7 +796,6 @@ function buildCompositeCraftModel(
     bowl.receiveShadow = true;
     group.add(bowl);
 
-    // 3. Brass/lacquer rim band
     const rim = new THREE.Mesh(
       new THREE.TorusGeometry(1.12 * w, 0.04, 16, 48),
       trimMat,
@@ -279,100 +803,15 @@ function buildCompositeCraftModel(
     rim.rotation.x = Math.PI / 2;
     rim.position.y = 1.03 * h;
     group.add(rim);
-  } else if (config.shape === 'sculpture') {
-    // 1. Stepped Heritage Plinth
-    const plinth1 = new THREE.Mesh(new THREE.BoxGeometry(1.4 * w, 0.18, 1.1 * w), darkFootMat);
-    plinth1.position.y = 0.09;
-    plinth1.castShadow = true;
-    group.add(plinth1);
-
-    const plinth2 = new THREE.Mesh(new THREE.BoxGeometry(1.15 * w, 0.14, 0.88 * w), trimMat);
-    plinth2.position.y = 0.25;
-    plinth2.castShadow = true;
-    group.add(plinth2);
-
-    // 2. Sculpted Tribal / Architectural Torso
-    const torso = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.46 * w, 0.54 * w, 1.1 * h, 24),
-      bodyMat,
-    );
-    torso.position.y = 0.32 + (1.1 * h) / 2;
-    torso.castShadow = true;
-    group.add(torso);
-
-    // 3. Coiled Halo / Crown Arch
-    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.62 * w, 0.065, 16, 44), trimMat);
-    halo.position.y = 0.32 + 1.15 * h;
-    halo.castShadow = true;
-    group.add(halo);
-
-    // 4. Head / Crest Sphere
-    const crest = new THREE.Mesh(new THREE.SphereGeometry(0.32 * w, 28, 28), bodyMat);
-    crest.position.y = 0.32 + 1.15 * h;
-    crest.castShadow = true;
-    group.add(crest);
-
-    // 5. Twin stylized side motifs
-    const wingL = new THREE.Mesh(new THREE.ConeGeometry(0.18 * w, 0.55 * h, 16), trimMat);
-    wingL.position.set(-0.58 * w, 0.32 + 0.65 * h, 0);
-    wingL.rotation.z = 0.35;
-    group.add(wingL);
-
-    const wingR = wingL.clone();
-    wingR.position.x = 0.58 * w;
-    wingR.rotation.z = -0.35;
-    group.add(wingR);
-  } else if (config.shape === 'tote') {
-    // Structured handwoven / patchwork tote bag
-    const gusset = new THREE.Mesh(
-      new THREE.BoxGeometry(1.42 * w, 0.22, 0.62 * w),
-      darkFootMat,
-    );
-    gusset.position.y = 0.11;
-    gusset.castShadow = true;
-    group.add(gusset);
-
-    const bagBody = new THREE.Mesh(
-      new THREE.BoxGeometry(1.38 * w, 1.35 * h, 0.56 * w),
-      bodyMat,
-    );
-    bagBody.position.y = 0.22 + (1.35 * h) / 2;
-    bagBody.castShadow = true;
-    bagBody.receiveShadow = true;
-    group.add(bagBody);
-
-    // Front stitched katran pocket
-    const pocket = new THREE.Mesh(
-      new THREE.BoxGeometry(0.84 * w, 0.62 * h, 0.08),
-      trimMat,
-    );
-    pocket.position.set(0, 0.22 + 0.45 * h, 0.28 * w + 0.03);
-    pocket.castShadow = true;
-    group.add(pocket);
-
-    // Twin shoulder straps (front + back arched handles)
-    const strapGeo = new THREE.TorusGeometry(0.36 * w, 0.045, 14, 36, Math.PI);
-    const strapFront = new THREE.Mesh(strapGeo, darkFootMat);
-    strapFront.position.set(0, 0.22 + 1.35 * h, 0.18 * w);
-    strapFront.castShadow = true;
-    group.add(strapFront);
-
-    const strapBack = new THREE.Mesh(strapGeo, darkFootMat);
-    strapBack.position.set(0, 0.22 + 1.35 * h, -0.18 * w);
-    strapBack.castShadow = true;
-    group.add(strapBack);
   } else if (config.shape === 'organizer') {
-    // Hand-carved wooden desk organizer / box caddy
     const baseTray = new THREE.Mesh(
       new THREE.BoxGeometry(1.75 * w, 0.16, 1.05 * w),
       darkFootMat,
     );
     baseTray.position.y = 0.08;
     baseTray.castShadow = true;
-    baseTray.receiveShadow = true;
     group.add(baseTray);
 
-    // Left tall pen/tool caddy
     const tallBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.58 * w, 1.15 * h, 0.85 * w),
       bodyMat,
@@ -381,7 +820,6 @@ function buildCompositeCraftModel(
     tallBox.castShadow = true;
     group.add(tallBox);
 
-    // Center stepped stationery compartment
     const midBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.54 * w, 0.68 * h, 0.85 * w),
       bodyMat,
@@ -390,7 +828,6 @@ function buildCompositeCraftModel(
     midBox.castShadow = true;
     group.add(midBox);
 
-    // Right drawer / catchall box with brass knob
     const rightBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.46 * w, 0.44 * h, 0.85 * w),
       trimMat,
@@ -398,12 +835,7 @@ function buildCompositeCraftModel(
     rightBox.position.set(0.58 * w, 0.16 + (0.44 * h) / 2, -0.02);
     rightBox.castShadow = true;
     group.add(rightBox);
-
-    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.07, 18, 18), darkFootMat);
-    knob.position.set(0.58 * w, 0.16 + 0.22 * h, 0.43 * w);
-    group.add(knob);
   } else if (config.shape === 'canvas') {
-    // Framed painting / canvas artwork on tabletop studio easel
     const easelFoot = new THREE.Mesh(
       new THREE.BoxGeometry(1.1 * w, 0.12, 0.65),
       darkFootMat,
@@ -416,7 +848,6 @@ function buildCompositeCraftModel(
     artGroup.position.set(0, 1.12 * h, 0);
     artGroup.rotation.x = -0.12;
 
-    // Outer wooden/brass frame backing
     const frameBack = new THREE.Mesh(
       new THREE.BoxGeometry(1.75 * w, 1.35 * h, 0.1),
       trimMat,
@@ -424,7 +855,6 @@ function buildCompositeCraftModel(
     frameBack.castShadow = true;
     artGroup.add(frameBack);
 
-    // Inner painted canvas surface displaying live motif & pigments
     const canvasFace = new THREE.Mesh(
       new THREE.BoxGeometry(1.48 * w, 1.08 * h, 0.13),
       bodyMat,
@@ -433,45 +863,13 @@ function buildCompositeCraftModel(
     artGroup.add(canvasFace);
 
     group.add(artGroup);
-  } else if (config.shape === 'concept') {
-    // Generic custom craft concept display plinth + bespoke emblem
-    const plinth = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.78 * w, 0.88 * w, 0.2, 8),
-      darkFootMat,
-    );
-    plinth.position.y = 0.1;
-    plinth.castShadow = true;
-    group.add(plinth);
-
-    const prism = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.62 * w, 0.72 * w, 1.15 * h, 6),
-      bodyMat,
-    );
-    prism.position.y = 0.2 + (1.15 * h) / 2;
-    prism.castShadow = true;
-    group.add(prism);
-
-    const crownRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.45 * w, 0.06, 16, 40),
-      trimMat,
-    );
-    crownRing.rotation.x = Math.PI / 2;
-    crownRing.position.y = 0.2 + 1.18 * h;
-    group.add(crownRing);
-
-    const crestOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.28 * w, 1), trimMat);
-    crestOrb.position.y = 0.2 + 1.48 * h;
-    crestOrb.castShadow = true;
-    group.add(crestOrb);
   } else {
-    // 'plate' / Wall Medallion & Framed Tapestry Disc on Stand
-    // 1. Display easel feet
+    // 'plate' / Wall Medallion or 'concept'
     const easel = new THREE.Mesh(new THREE.BoxGeometry(0.9 * w, 0.14, 0.52), darkFootMat);
     easel.position.y = 0.07;
     easel.castShadow = true;
     group.add(easel);
 
-    // 2. Main carved disc
     const disc = new THREE.Mesh(
       new THREE.CylinderGeometry(1.08 * w, 1.08 * w, 0.14, 48),
       bodyMat,
@@ -481,45 +879,63 @@ function buildCompositeCraftModel(
     disc.castShadow = true;
     group.add(disc);
 
-    // 3. Outer brass/carved bezel ring
     const bezel = new THREE.Mesh(new THREE.TorusGeometry(1.08 * w, 0.055, 16, 48), trimMat);
     bezel.rotation.x = -0.16;
     bezel.position.y = 1.15 * h;
     bezel.castShadow = true;
     group.add(bezel);
-
-    // 4. Center sunburst boss
-    const boss = new THREE.Mesh(new THREE.SphereGeometry(0.2 * w, 24, 24), trimMat);
-    boss.position.set(0, 1.15 * h, 0.09);
-    group.add(boss);
   }
 
   return group;
 }
 
+const LIGHTING_PRESET_LABELS: Record<StudioLightingPreset, string> = {
+  golden_hour: 'Warm Golden Hour',
+  gallery_spotlight: 'Gallery Spotlight',
+  soft_daylight: 'Soft Daylight',
+};
+
 export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
   config,
   title,
   heightClass = 'h-[440px]',
+  showLightingPresets = true,
+  defaultLightingPreset = 'soft_daylight',
+  onLampGlowChange,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [autoRotate, setAutoRotate] = useState(true);
-  const [lightingMode, setLightingMode] = useState<'daylight' | 'gallery'>('daylight');
+  const [lightingPreset, setLightingPreset] =
+    useState<StudioLightingPreset>(defaultLightingPreset);
+  const [lampGlow, setLampGlow] = useState<boolean>(config.lampGlowEnabled ?? true);
   const [hudOpen, setHudOpen] = useState(true);
   const [webglError, setWebglError] = useState(false);
 
   const autoRotateRef = useRef(autoRotate);
   autoRotateRef.current = autoRotate;
 
-  const lightingRef = useRef(lightingMode);
-  lightingRef.current = lightingMode;
+  const lightingRef = useRef(lightingPreset);
+  lightingRef.current = lightingPreset;
+
+  const lampGlowRef = useRef(lampGlow);
+  lampGlowRef.current = lampGlow;
+
+  const configRef = useRef(config);
+  configRef.current = config;
 
   const sceneApiRef = useRef<{
-    rebuildModel: (cfg: ThreeDConfig) => void;
-    updateLighting: (mode: 'daylight' | 'gallery') => void;
+    rebuildModel: (cfg: ThreeDConfig, glow: boolean) => void;
+    updateLighting: (preset: StudioLightingPreset) => void;
+    zoomBy: (factor: number) => void;
     resetCamera: () => void;
     setAutoRotate: (v: boolean) => void;
   } | null>(null);
+
+  useEffect(() => {
+    if (typeof config.lampGlowEnabled === 'boolean') {
+      setLampGlow(config.lampGlowEnabled);
+    }
+  }, [config.lampGlowEnabled]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -564,28 +980,30 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#E9DDC8');
-    scene.fog = new THREE.Fog('#E9DDC8', 8, 18);
+    scene.background = new THREE.Color('#F7F2E8');
+    scene.fog = new THREE.Fog('#F7F2E8', 8, 18);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     pmremGenerator.dispose();
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 50);
-    camera.position.set(2.9, 2.25, 3.3);
+    camera.position.set(2.85, 2.2, 3.25);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 1.0, 0);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
-    controls.minDistance = 2.0;
+    controls.enableZoom = true;
+    controls.enablePan = false;
+    controls.minDistance = 1.8;
     controls.maxDistance = 6.5;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
     controls.autoRotate = !isSoftwareGl && autoRotateRef.current;
     controls.autoRotateSpeed = 1.4;
     controls.update();
 
-    // 3-point warm/cool studio rig
+    // 3-point warm/cool studio rig + gallery spotlight
     const hemiLight = new THREE.HemisphereLight(0xf6f8fc, 0xc7bba8, 0.9);
     scene.add(hemiLight);
 
@@ -605,9 +1023,15 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
     rimLight.position.set(-4, 4, -4);
     scene.add(rimLight);
 
-    // Plinth & contact shadow grounding
+    const gallerySpot = new THREE.SpotLight(0xffe8c2, 0, 14, Math.PI / 5, 0.55, 1.5);
+    gallerySpot.position.set(0.6, 5.2, 1.8);
+    gallerySpot.target.position.set(0, 0.9, 0);
+    scene.add(gallerySpot.target);
+    scene.add(gallerySpot);
+
+    // Studio Pedestal & contact shadow grounding
     const plinth = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.55, 1.65, 0.18, 48),
+      new THREE.CylinderGeometry(1.55, 1.68, 0.18, 48),
       new THREE.MeshStandardMaterial({
         color: new THREE.Color('#E9DDC8'),
         roughness: 0.78,
@@ -629,7 +1053,7 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
     sctx.fillRect(0, 0, 256, 256);
     const contactTex = new THREE.CanvasTexture(shadowCanvas);
     const contactPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.4, 2.4),
+      new THREE.PlaneGeometry(2.5, 2.5),
       new THREE.MeshBasicMaterial({
         map: contactTex,
         transparent: true,
@@ -660,28 +1084,50 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
       scene.remove(grp);
     };
 
-    const rebuildModel = (cfg: ThreeDConfig) => {
+    const rebuildModel = (cfg: ThreeDConfig, glow: boolean) => {
       disposeGroup(activeGroup);
       if (activeTexture) activeTexture.dispose();
       activeTexture = createProceduralMotifTexture(cfg, maxAnisotropy);
-      activeGroup = buildCompositeCraftModel(cfg, activeTexture, isSoftwareGl);
+      activeGroup = buildCompositeCraftModel(cfg, activeTexture, isSoftwareGl, glow);
       scene.add(activeGroup);
       requestRender();
     };
 
-    const updateLighting = (mode: 'daylight' | 'gallery') => {
-      if (mode === 'gallery') {
-        scene.background = new THREE.Color('#DFD3BF');
-        scene.fog = new THREE.Fog('#DFD3BF', 8, 18);
-        keyLight.color.setHex(0xffd29d);
-        keyLight.intensity = 2.0;
-        hemiLight.intensity = 0.72;
+    const updateLighting = (preset: StudioLightingPreset) => {
+      if (preset === 'golden_hour') {
+        scene.background = new THREE.Color('#EDD9BD');
+        scene.fog = new THREE.Fog('#EDD9BD', 8, 18);
+        keyLight.color.setHex(0xffc978);
+        keyLight.intensity = 2.25;
+        hemiLight.color.setHex(0xffe7c4);
+        hemiLight.groundColor.setHex(0x9a7554);
+        hemiLight.intensity = 0.78;
+        rimLight.color.setHex(0xffb470);
+        rimLight.intensity = 0.85;
+        gallerySpot.intensity = 0;
+      } else if (preset === 'gallery_spotlight') {
+        scene.background = new THREE.Color('#D5C7B2');
+        scene.fog = new THREE.Fog('#D5C7B2', 8, 18);
+        keyLight.color.setHex(0xffeed6);
+        keyLight.intensity = 1.15;
+        hemiLight.color.setHex(0xebe7df);
+        hemiLight.groundColor.setHex(0x7c6f60);
+        hemiLight.intensity = 0.45;
+        rimLight.color.setHex(0xc8d8ff);
+        rimLight.intensity = 0.95;
+        gallerySpot.intensity = 5.4;
       } else {
+        // soft_daylight
         scene.background = new THREE.Color('#F7F2E8');
         scene.fog = new THREE.Fog('#F7F2E8', 8, 18);
-        keyLight.color.setHex(0xfff1dd);
+        keyLight.color.setHex(0xfff4e4);
         keyLight.intensity = 1.85;
-        hemiLight.intensity = 0.9;
+        hemiLight.color.setHex(0xf6f8fc);
+        hemiLight.groundColor.setHex(0xc7bba8);
+        hemiLight.intensity = 0.92;
+        rimLight.color.setHex(0xcfe0ff);
+        rimLight.intensity = 0.72;
+        gallerySpot.intensity = 0;
       }
       requestRender();
     };
@@ -753,8 +1199,20 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
     sceneApiRef.current = {
       rebuildModel,
       updateLighting,
+      zoomBy: (factor: number) => {
+        const offset = camera.position.clone().sub(controls.target);
+        const nextDist = THREE.MathUtils.clamp(
+          offset.length() * factor,
+          controls.minDistance,
+          controls.maxDistance,
+        );
+        offset.setLength(nextDist);
+        camera.position.copy(controls.target).add(offset);
+        controls.update();
+        requestRender();
+      },
       resetCamera: () => {
-        camera.position.set(2.9, 2.25, 3.3);
+        camera.position.set(2.85, 2.2, 3.25);
         controls.target.set(0, 1.0, 0);
         controls.update();
         requestRender();
@@ -765,7 +1223,7 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
       },
     };
 
-    rebuildModel(config);
+    rebuildModel(configRef.current, lampGlowRef.current);
     updateLighting(lightingRef.current);
 
     if (!isSoftwareGl) {
@@ -787,21 +1245,33 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
   }, []);
 
   useEffect(() => {
-    sceneApiRef.current?.rebuildModel(config);
-  }, [config]);
+    sceneApiRef.current?.rebuildModel(config, lampGlow);
+  }, [config, lampGlow]);
 
   useEffect(() => {
-    sceneApiRef.current?.updateLighting(lightingMode);
-  }, [lightingMode]);
+    sceneApiRef.current?.updateLighting(lightingPreset);
+  }, [lightingPreset]);
 
   useEffect(() => {
     sceneApiRef.current?.setAutoRotate(autoRotate);
   }, [autoRotate]);
 
+  const cycleLightingPreset = () => {
+    setLightingPreset((prev) =>
+      prev === 'soft_daylight'
+        ? 'golden_hour'
+        : prev === 'golden_hour'
+          ? 'gallery_spotlight'
+          : 'soft_daylight',
+    );
+  };
+
   return (
-    <div className={`relative w-full ${heightClass} overflow-hidden rounded-xl border border-[#DFD3BF] bg-[#E9DDC8]`}>
+    <div
+      className={`relative w-full ${heightClass} overflow-hidden rounded-2xl border border-[#DFD3BF] bg-[#F7F2E8]`}
+    >
       {/* Isolated WebGL Mount Container */}
-      <div ref={mountRef} className="h-full w-full" />
+      <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
       {webglError && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#E9DDC8] p-6 text-center">
@@ -814,18 +1284,16 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
         </div>
       )}
 
-      {/* Top-Left Minimal Spec Header (No pulsating dots, no backdrop-blur) */}
+      {/* Top-Left Minimal Spec Header */}
       <div className="pointer-events-none absolute left-4 top-4 z-10 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8]/95 px-3 py-2">
-        <p className="text-xs font-medium text-[#6C5E52]">
-          Interactive 3D Preview · Drag to rotate
+        <p className="text-[11px] font-medium text-[#6C5E52]">
+          Interactive 3D Studio · Drag to orbit · Scroll to zoom
         </p>
-        {title && (
-          <p className="text-sm font-semibold text-[#3E342B]">{title}</p>
-        )}
+        {title && <p className="text-sm font-semibold text-[#3E342B]">{title}</p>}
       </div>
 
-      {/* Collapsible Bottom Control Dock (Zero Viewport Occlusion, solid rgba surface) */}
-      <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 flex-col items-center gap-1.5">
+      {/* Collapsible Bottom Control Dock (Zero Viewport Occlusion) */}
+      <div className="absolute bottom-3 left-1/2 z-10 flex w-[94%] max-w-[540px] -translate-x-1/2 flex-col items-center gap-1.5">
         <button
           type="button"
           onClick={() => setHudOpen((v) => !v)}
@@ -836,47 +1304,77 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
         </button>
 
         {hudOpen && (
-          <div className="flex items-center gap-2 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8]/95 px-3 py-2 shadow-sm">
+          <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-[#DFD3BF] bg-[#F7F2E8]/95 px-2.5 py-2 shadow-sm">
             <button
               type="button"
               onClick={() => setAutoRotate((v) => !v)}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 autoRotate
                   ? 'bg-[#8B5E3C] text-white'
                   : 'bg-[#E9DDC8] text-[#3E342B] hover:bg-[#DFD3BF]'
               }`}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>{autoRotate ? 'Spinning' : 'Paused'}</span>
+              <span>{autoRotate ? 'Auto-Spin' : 'Paused'}</span>
             </button>
 
             <button
               type="button"
-              onClick={() =>
-                setLightingMode((m) => (m === 'daylight' ? 'gallery' : 'daylight'))
-              }
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#E9DDC8] px-3 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
+              onClick={() => sceneApiRef.current?.zoomBy(0.84)}
+              title="Zoom In"
+              aria-label="Zoom In"
+              className="inline-flex items-center justify-center rounded-md bg-[#E9DDC8] p-1.5 text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
             >
-              {lightingMode === 'daylight' ? (
-                <>
-                  <Sun className="h-3.5 w-3.5" />
-                  <span>Daylight</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="h-3.5 w-3.5" />
-                  <span>Warm Gallery</span>
-                </>
-              )}
+              <ZoomIn className="h-3.5 w-3.5" />
             </button>
+
+            <button
+              type="button"
+              onClick={() => sceneApiRef.current?.zoomBy(1.18)}
+              title="Zoom Out"
+              aria-label="Zoom Out"
+              className="inline-flex items-center justify-center rounded-md bg-[#E9DDC8] p-1.5 text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+
+            {showLightingPresets && (
+              <button
+                type="button"
+                onClick={cycleLightingPreset}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-[#E9DDC8] px-2.5 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
+              >
+                <Sun className="h-3.5 w-3.5 text-[#8B5E3C]" />
+                <span>{LIGHTING_PRESET_LABELS[lightingPreset]}</span>
+              </button>
+            )}
+
+            {config.shape === 'lamp' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !lampGlow;
+                  setLampGlow(next);
+                  onLampGlowChange?.(next);
+                }}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  lampGlow
+                    ? 'bg-[#B8860B] text-white'
+                    : 'bg-[#E9DDC8] text-[#3E342B] hover:bg-[#DFD3BF]'
+                }`}
+              >
+                <Lightbulb className="h-3.5 w-3.5" />
+                <span>{lampGlow ? 'Lamp Glow On' : 'Lamp Glow Off'}</span>
+              </button>
+            )}
 
             <button
               type="button"
               onClick={() => sceneApiRef.current?.resetCamera()}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-[#E9DDC8] px-3 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-[#E9DDC8] px-2.5 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset View</span>
+              <span>Reset</span>
             </button>
           </div>
         )}

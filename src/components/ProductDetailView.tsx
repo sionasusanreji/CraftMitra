@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import { CraftArtwork } from './CraftArtwork';
 import { Craft3DViewer } from './Craft3DViewer';
-import { parseCraftConceptFromPrompt } from '../utils/craftConceptParser';
+import {
+  computeCraftDimensions,
+  parseCraftConceptFromPrompt,
+} from '../utils/craftConceptParser';
 import type {
-  AIDesignResponse,
   Artisan,
   CraftCategory,
   PaymentMethod,
@@ -108,14 +110,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [manualShapeOverride, setManualShapeOverride] = useState<ThreeDShape | null>(null);
 
   useEffect(() => {
-    const initialPrompt = `Bespoke ${product.title} with custom artisan glaze and motif detailing`;
-    const initialParsed = parseCraftConceptFromPrompt(initialPrompt, product);
+    const initialPrompt = `Bespoke ${product.title} with custom artisan detailing`;
+    const initialParsed = parseCraftConceptFromPrompt(initialPrompt, { product });
     setManualShapeOverride(null);
     setConfig({
       ...product.threeDConfig,
-      shape: initialParsed.matchedSpecificShape
-        ? initialParsed.shape
-        : product.threeDConfig.shape,
+      shape: product.threeDConfig.shape || initialParsed.shape,
     });
     setDesignTitle(`Custom ${product.title}`);
     setAiPrompt(initialPrompt);
@@ -130,14 +130,23 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   }, [initialOpenCustomizer]);
 
   const parsedConcept = useMemo(
-    () => parseCraftConceptFromPrompt(aiPrompt, product, config, manualShapeOverride),
+    () =>
+      parseCraftConceptFromPrompt(aiPrompt, {
+        product,
+        currentConfig: config,
+        overrideShape: manualShapeOverride,
+      }),
     [aiPrompt, product, config, manualShapeOverride],
   );
 
   const handlePromptChange = (nextPrompt: string) => {
     setManualShapeOverride(null);
     setAiPrompt(nextPrompt);
-    const parsed = parseCraftConceptFromPrompt(nextPrompt, product, config, null);
+    const parsed = parseCraftConceptFromPrompt(nextPrompt, {
+      product,
+      currentConfig: config,
+      overrideShape: null,
+    });
     setConfig((prev) => ({
       ...prev,
       shape: parsed.shape,
@@ -186,47 +195,18 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   };
 
   const handleGeneratePreview = async () => {
+    if (aiLoading) return;
     setAiLoading(true);
     setCustomError(null);
-    const localParsed = parseCraftConceptFromPrompt(aiPrompt, product, config);
     try {
-      const res = await fetch('/api/ai/custom-design', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: aiPrompt,
-          category: product.category,
-          materialPreference: config.materialType,
-          imageBase64: refImage?.base64,
-          imageMimeType: refImage?.mimeType,
-        }),
+      await new Promise<void>((resolve) => setTimeout(resolve, 1200));
+
+      const localParsed = parseCraftConceptFromPrompt(aiPrompt, {
+        product,
+        currentConfig: config,
+        overrideShape: manualShapeOverride,
       });
-      if (res.ok) {
-        const concept = (await res.json()) as AIDesignResponse;
-        setDesignTitle(
-          concept.title ||
-            (localParsed.matchedSpecificShape
-              ? `Custom ${localParsed.itemType}`
-              : 'Custom Craft Concept'),
-        );
-        setAiNarrative(concept.designNarrative);
-        setEstimatedCustomPrice(
-          concept.estimatedPriceINR || localParsed.estimatedPriceINR,
-        );
-        if (concept.threeDConfig) {
-          const enforcedShape = localParsed.matchedSpecificShape
-            ? localParsed.shape
-            : concept.threeDConfig.shape || 'concept';
-          setConfig({
-            ...concept.threeDConfig,
-            shape: enforcedShape,
-          });
-        }
-        return;
-      }
-      throw new Error('Fallback preview');
-    } catch {
-      // Deterministic prompt-driven simulated preview fallback
+
       const simulatedConfig: ThreeDConfig = {
         ...config,
         shape: localParsed.shape,
@@ -245,8 +225,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       );
       setAiNarrative(
         localParsed.matchedSpecificShape
-          ? `Concept updated for ${artisan?.workshopName ?? 'our artisan studio'}: ${localParsed.itemType} in ${localParsed.suggestedCraftStyle} featuring ${localParsed.materialTags.join(', ')} and ${localParsed.patternMotif} motifs.`
-          : `Custom craft concept created from your prompt ("${aiPrompt.trim()}") with ${localParsed.colorTags.map((c) => c.name).join(', ')} tones and ${localParsed.materialTags.join(', ')}.`,
+          ? `Concept updated for ${artisan?.workshopName ?? 'our artisan studio'}: ${localParsed.itemType} in ${localParsed.suggestedCraftStyle} featuring ${localParsed.materialLabel} and ${localParsed.patternMotif} motifs.`
+          : `Custom craft concept created from your prompt ("${aiPrompt.trim()}") with ${localParsed.colorTags.map((c) => c.name).join(', ')} tones and ${localParsed.materialLabel}.`,
       );
       setEstimatedCustomPrice(localParsed.estimatedPriceINR);
     } finally {
@@ -254,16 +234,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     }
   };
 
-  const computedDimensions =
-    config.shape === 'tote'
-      ? `${Math.round(36 * config.heightScale)} × ${Math.round(32 * config.widthScale)} × 12 cm`
-      : config.shape === 'organizer'
-        ? `${Math.round(28 * config.widthScale)} × ${Math.round(16 * config.heightScale)} × 14 cm`
-        : config.shape === 'canvas'
-          ? `${Math.round(45 * config.widthScale)} × ${Math.round(35 * config.heightScale)} cm Framed`
-          : `${Math.round(22 * config.heightScale)} cm H × ${Math.round(
-              16 * config.widthScale,
-            )} cm Ø`;
+  const computedDimensions = computeCraftDimensions(
+    config.shape,
+    config.heightScale,
+    config.widthScale,
+  );
 
   const handleCommissionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -722,35 +697,25 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               <div className="rounded-xl border border-[#DFD3BF] bg-white p-4">
                 <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                   <div>
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Item Type</p>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">Craft Category</p>
                     <p className="mt-0.5 font-semibold text-[#3E342B]">
-                      {parsedConcept.itemType}
+                      {parsedConcept.craftCategory}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Suggested Craft Style</p>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">Material</p>
                     <p className="mt-0.5 font-semibold text-[#5E5C3E]">
-                      {parsedConcept.suggestedCraftStyle}
+                      {parsedConcept.materialLabel}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Colors & Materials</p>
-                    <div className="mt-1 flex flex-wrap items-center gap-1">
-                      {parsedConcept.colorTags.slice(0, 3).map((c) => (
-                        <span
-                          key={c.name}
-                          title={c.name}
-                          className="h-3.5 w-3.5 rounded-full border border-[#DFD3BF]"
-                          style={{ backgroundColor: c.hex }}
-                        />
-                      ))}
-                      <span className="truncate font-medium text-[#3E342B]">
-                        {parsedConcept.materialTags[0]}
-                      </span>
-                    </div>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">Dimensions</p>
+                    <p className="mt-0.5 font-mono font-semibold text-[#3E342B]">
+                      {computedDimensions}
+                    </p>
                   </div>
                   <div className="sm:text-right">
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Est. Custom Price</p>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">Estimated Price</p>
                     <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[#8B5E3C]">
                       ₹{estimatedCustomPrice.toLocaleString('en-IN')}
                     </p>
@@ -859,12 +824,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                     >
                       <option value="vase">Pot / Planter / Vase</option>
+                      <option value="textile">Carpet / Rug / Textile</option>
+                      <option value="sculpture">Sculpture / Idol</option>
+                      <option value="lamp">Luminaire / Lantern</option>
+                      <option value="canvas">Framed Painting / Canvas</option>
                       <option value="tote">Tote / Bag / Pouch</option>
                       <option value="organizer">Desk Organizer / Box</option>
-                      <option value="canvas">Framed Painting / Canvas</option>
-                      <option value="lamp">Luminaire / Lamp</option>
                       <option value="bowl">Turned Bowl</option>
-                      <option value="sculpture">Sculpture</option>
                       <option value="plate">Medallion / Plate</option>
                       <option value="concept">Custom Concept</option>
                     </select>

@@ -1,6 +1,7 @@
 export type ActivePage =
   | 'home'
   | 'catalog'
+  | 'custom-studio'
   | 'login'
   | 'product-detail'
   | 'all-artisans'
@@ -48,6 +49,7 @@ export type ThreeDShape =
   | 'tote'
   | 'organizer'
   | 'canvas'
+  | 'textile'
   | 'concept';
 export type ThreeDMaterial =
   | 'ceramic'
@@ -55,7 +57,28 @@ export type ThreeDMaterial =
   | 'wood'
   | 'recycled_glass'
   | 'terracotta';
-export type ThreeDMotif = 'floral' | 'geometric' | 'tribal' | 'wave';
+export type ThreeDMotif =
+  | 'none'
+  | 'warli'
+  | 'madhubani'
+  | 'jaipuri'
+  | 'paisley'
+  | 'kalamkari'
+  | 'gond'
+  | 'ikat'
+  | 'mandala'
+  | 'temple'
+  | 'floral'
+  | 'geometric'
+  | 'tribal'
+  | 'wave';
+
+export type SurfaceFinishType =
+  | 'matte_clay'
+  | 'glazed_ceramic'
+  | 'hammered_brass'
+  | 'raw_handloom'
+  | 'polished_rosewood';
 
 export interface ThreeDConfig {
   shape: ThreeDShape;
@@ -67,6 +90,10 @@ export interface ThreeDConfig {
   heightScale: number;
   widthScale: number;
   finishRoughness: number;
+  finishMetalness?: number;
+  patternDensity?: number;
+  surfaceFinish?: SurfaceFinishType;
+  lampGlowEnabled?: boolean;
 }
 
 export interface CraftDNA {

@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, ChevronDown, Loader2, LogIn, LogOut, MapPin, Menu, Package, Recycle, Search, ShoppingBag, Sparkles, Store, User, X } from 'lucide-react';
+import { ArrowUpDown, Camera, ChevronDown, Loader2, LogIn, LogOut, MapPin, Menu, Package, Recycle, Search, ShoppingBag, Sparkles, Store, User, X } from 'lucide-react';
 import { ArtisanDashboardView } from './components/ArtisanDashboardView';
 import { ArtisanDirectoryView } from './components/ArtisanDirectoryView';
 import { ArtisanProfileView } from './components/ArtisanProfileView';
 import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
 import { CatalogView, type CatalogCategoryFilter } from './components/CatalogView';
 import { CraftArtwork } from './components/CraftArtwork';
+import { CustomStudioScratchView } from './components/CustomStudioScratchView';
 import { LocalCraftMap } from './components/LocalCraftMap';
 import { LoginRegisterView } from './components/LoginRegisterView';
 import { MeetTheMakerSpotlight } from './components/MeetTheMakerSpotlight';
@@ -17,6 +18,15 @@ import {
   SEED_ORDERS,
   SEED_PRODUCTS,
 } from './data/seedData';
+import {
+  DEFAULT_USER_LOCATION,
+  formatDistanceKm,
+  getDistanceKm,
+  locationFromCity,
+  parsePriceINR,
+  requestUserLocation,
+  type UserLocation,
+} from './utils/geolocation';
 import type {
   ActivePage,
   AISearchResponse,
@@ -65,6 +75,8 @@ export default function App() {
 
   // Filters & Smart AI Search
   const [activeFilter, setActiveFilter] = useState<FilterTab>('All');
+  const [exploreLocationScope, setExploreLocationScope] = useState<'all' | 'near-me'>('all');
+  const [exploreSortBy, setExploreSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchImage, setSearchImage] = useState<{
     base64: string;
@@ -96,6 +108,29 @@ export default function App() {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [upgradeToArtisan, setUpgradeToArtisan] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Shared Location State (GPS + Manual City Fallback — never auto-triggers browser GPS on mount)
+  const [userLocation, setUserLocation] = useState<UserLocation>(DEFAULT_USER_LOCATION);
+  const [isRequestingGps, setIsRequestingGps] = useState(false);
+  const [geoNotice, setGeoNotice] = useState<string | null>(null);
+
+  const handleSelectCity = (cityKey: string) => {
+    setGeoNotice(null);
+    setUserLocation(locationFromCity(cityKey));
+  };
+
+  const handleRequestGps = async () => {
+    if (isRequestingGps) return;
+    setIsRequestingGps(true);
+    setGeoNotice(null);
+    try {
+      const { location, notice } = await requestUserLocation(userLocation);
+      setUserLocation(location);
+      setGeoNotice(notice);
+    } finally {
+      setIsRequestingGps(false);
+    }
+  };
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -170,6 +205,11 @@ export default function App() {
     setProductReturnPage(fromPage);
     setOpenCustomizerOnDetail(openCustomizer);
     navigateTo('product-detail');
+  };
+
+  const openScratchCustomStudio = () => {
+    saveCurrentScroll();
+    navigateTo('custom-studio');
   };
 
   const openFullCatalog = (useCurrentFilter = true) => {
@@ -354,8 +394,45 @@ export default function App() {
     } else if (activeFilter !== 'All') {
       list = list.filter((p) => p.category === activeFilter);
     }
-    return list;
-  }, [products, artisans, activeFilter, searchQuery, aiSearchResult]);
+
+    const getMakerDistance = (p: Product): number => {
+      const maker = artisans.find((a) => a.id === p.artisanId);
+      if (!maker) return Number.POSITIVE_INFINITY;
+      return getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng);
+    };
+
+    if (exploreLocationScope === 'near-me') {
+      list = list.filter((p) => {
+        const maker = artisans.find((a) => a.id === p.artisanId);
+        if (!maker) return false;
+        const cityMatch =
+          !userLocation.isGpsActive &&
+          maker.city.toLowerCase() === userLocation.city.toLowerCase();
+        const dist = getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng);
+        return cityMatch || dist <= 250;
+      });
+    }
+
+    const sorted = [...list];
+    if (exploreSortBy === 'price-asc') {
+      sorted.sort((a, b) => parsePriceINR(a.priceINR) - parsePriceINR(b.priceINR));
+    } else if (exploreSortBy === 'price-desc') {
+      sorted.sort((a, b) => parsePriceINR(b.priceINR) - parsePriceINR(a.priceINR));
+    } else if (exploreLocationScope === 'near-me') {
+      sorted.sort((a, b) => getMakerDistance(a) - getMakerDistance(b));
+    }
+
+    return sorted;
+  }, [
+    products,
+    artisans,
+    activeFilter,
+    exploreLocationScope,
+    exploreSortBy,
+    userLocation,
+    searchQuery,
+    aiSearchResult,
+  ]);
 
   const trashToArtProducts = useMemo(
     () => products.filter((p) => p.isTrashToArt || p.category === 'Trash into Art'),
@@ -945,11 +1022,23 @@ export default function App() {
           onRegisterArtisan={handleRegisterArtisan}
           onBackToMarket={() => navigateTo('home')}
         />
+      ) : activePage === 'custom-studio' ? (
+        <CustomStudioScratchView
+          artisans={artisans}
+          userLocation={userLocation}
+          isRequestingGps={isRequestingGps}
+          geoNotice={geoNotice}
+          onRequestGps={handleRequestGps}
+          onBackToHome={() => returnWithPreservedScroll('home')}
+          onSubmitCustomOrder={handleSubmitCustomOrder}
+          onOpenOrderTracking={() => setTrackingOpen(true)}
+        />
       ) : activePage === 'catalog' ? (
         <CatalogView
           key={catalogSeed.key}
           products={products}
           artisans={artisans}
+          userLocation={userLocation}
           initialCategory={catalogSeed.category}
           initialOnlyUpcycled={catalogSeed.onlyUpcycled}
           initialOnlyCustomizable={catalogSeed.onlyCustomizable}
@@ -987,6 +1076,7 @@ export default function App() {
       ) : activePage === 'all-artisans' ? (
         <ArtisanDirectoryView
           artisans={artisans}
+          userLocation={userLocation}
           onBackToHome={() => returnWithPreservedScroll('home')}
           onSelectArtisan={openArtisanStorefront}
         />
@@ -1057,10 +1147,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      const starter = products.find((p) => p.customizable) ?? products[0];
-                      if (starter) openProductDetail(starter, true);
-                    }}
+                    onClick={openScratchCustomStudio}
                     className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#A3A17A]/50 bg-[#F7F2E8] px-5 py-3 text-sm font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
                   >
                     <Sparkles className="h-4 w-4 text-[#8B5E3C]" />
@@ -1100,22 +1187,79 @@ export default function App() {
               </button>
             </div>
 
-            {/* Category Filter Bar */}
-            <div className="mt-6 flex flex-wrap items-center gap-1.5 rounded-xl bg-[#E9DDC8] p-1.5">
-              {FILTER_TABS.map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setActiveFilter(tab)}
-                  className={`whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
-                    activeFilter === tab
-                      ? 'border border-[#A3A17A]/60 bg-white text-[#3E342B] shadow-sm'
-                      : 'text-[#6C5E52] hover:text-[#3E342B]'
-                  }`}
+            {/* Category Filter Bar + All Locations / Near Me + Sort by */}
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[#E9DDC8] p-1.5">
+                {FILTER_TABS.map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setActiveFilter(tab)}
+                    className={`whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                      activeFilter === tab
+                        ? 'border border-[#A3A17A]/60 bg-white text-[#3E342B] shadow-sm'
+                        : 'text-[#6C5E52] hover:text-[#3E342B]'
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* All Locations vs Near Me toggle */}
+                <div
+                  role="group"
+                  aria-label="Explore Crafts location filter"
+                  className="inline-flex items-center rounded-xl border border-[#DFD3BF] bg-[#E9DDC8] p-1"
                 >
-                  {tab}
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => setExploreLocationScope('all')}
+                    aria-pressed={exploreLocationScope === 'all'}
+                    className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      exploreLocationScope === 'all'
+                        ? 'border border-[#A3A17A]/60 bg-white text-[#3E342B] shadow-sm'
+                        : 'text-[#6C5E52] hover:text-[#3E342B]'
+                    }`}
+                  >
+                    All Locations
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExploreLocationScope('near-me')}
+                    aria-pressed={exploreLocationScope === 'near-me'}
+                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      exploreLocationScope === 'near-me'
+                        ? 'bg-[#8B5E3C] text-white shadow-sm'
+                        : 'text-[#6C5E52] hover:text-[#3E342B]'
+                    }`}
+                  >
+                    <MapPin className="h-3.5 w-3.5" />
+                    <span>Near Me ({userLocation.isGpsActive ? 'GPS' : userLocation.city})</span>
+                  </button>
+                </div>
+
+                {/* Sort by dropdown */}
+                <div className="flex items-center gap-2 rounded-xl border border-[#DFD3BF] bg-white px-3 py-1.5">
+                  <ArrowUpDown className="h-3.5 w-3.5 text-[#8B5E3C]" />
+                  <label htmlFor="explore-sort" className="text-xs font-semibold text-[#6C5E52]">
+                    Sort by
+                  </label>
+                  <select
+                    id="explore-sort"
+                    value={exploreSortBy}
+                    onChange={(e) =>
+                      setExploreSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc')
+                    }
+                    className="bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none"
+                  >
+                    <option value="featured">Featured</option>
+                    <option value="price-asc">Price: Low to High</option>
+                    <option value="price-desc">Price: High to Low</option>
+                  </select>
+                </div>
+              </div>
             </div>
 
             {aiSearchResult && (
@@ -1153,26 +1297,47 @@ export default function App() {
             ) : filteredProducts.length === 0 ? (
               <div className="mt-8 rounded-xl border border-[#DFD3BF] bg-white p-10 text-center">
                 <p className="font-display text-lg font-semibold text-[#3E342B]">
-                  No crafts match your current filter or search.
+                  {exploreLocationScope === 'near-me'
+                    ? `No crafts found near ${userLocation.city} for the selected category.`
+                    : 'No crafts match your current filter or search.'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveFilter('All');
-                    setSearchQuery('');
-                    setSearchImage(null);
-                    setAiSearchResult(null);
-                  }}
-                  className="mt-3 rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white"
-                >
-                  Show All Handicrafts
-                </button>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+                  {exploreLocationScope === 'near-me' && (
+                    <button
+                      type="button"
+                      onClick={() => setExploreLocationScope('all')}
+                      className="rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#744C2F]"
+                    >
+                      Reset to All Locations
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveFilter('All');
+                      setExploreLocationScope('all');
+                      setSearchQuery('');
+                      setSearchImage(null);
+                      setAiSearchResult(null);
+                    }}
+                    className={`rounded-lg px-4 py-2 text-xs font-semibold ${
+                      exploreLocationScope === 'near-me'
+                        ? 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]'
+                        : 'bg-[#8B5E3C] text-white'
+                    }`}
+                  >
+                    Show All Handicrafts
+                  </button>
+                </div>
               </div>
             ) : (
               <>
                 <div className="mt-8 grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
                   {filteredProducts.slice(0, 6).map((product) => {
                     const maker = artisans.find((a) => a.id === product.artisanId);
+                    const distanceKm = maker
+                      ? getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng)
+                      : null;
                     const isUpcycled = Boolean(
                       product.isTrashToArt || product.category === 'Trash into Art',
                     );
@@ -1195,9 +1360,17 @@ export default function App() {
                             <h3 className="font-display text-lg font-semibold text-[#3E342B] group-hover:text-[#8B5E3C]">
                               {product.title}
                             </h3>
-                            <p className="mt-1 text-xs text-[#6C5E52]">
-                              {maker?.name ?? 'Master Artisan'} · {maker?.city ?? 'India'}
-                            </p>
+                            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs text-[#6C5E52]">
+                                {maker?.name ?? 'Master Artisan'} · {maker?.city ?? 'India'}
+                              </p>
+                              {distanceKm !== null && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]">
+                                  <MapPin className="h-3 w-3 text-[#8B5E3C]" />
+                                  <span>{formatDistanceKm(distanceKm)}</span>
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           <div className="mt-4 flex items-center justify-between gap-2">
@@ -1247,6 +1420,7 @@ export default function App() {
           {/* 3. Meet the Maker Centered Spotlight Carousel + View All Artisans */}
           <MeetTheMakerSpotlight
             artisans={artisans}
+            userLocation={userLocation}
             onSelectArtisan={openArtisanStorefront}
             onViewAllArtisans={openAllArtisans}
           />
@@ -1270,6 +1444,11 @@ export default function App() {
 
             <LocalCraftMap
               artisans={artisans}
+              userLocation={userLocation}
+              isRequestingGps={isRequestingGps}
+              geoNotice={geoNotice}
+              onSelectCity={handleSelectCity}
+              onRequestGps={handleRequestGps}
               onSelectArtisan={openArtisanStorefront}
             />
           </section>

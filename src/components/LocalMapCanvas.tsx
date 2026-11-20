@@ -10,7 +10,7 @@ export interface LocalMapPin {
 }
 
 export interface LocalMapCanvasProps {
-  origin: { lat: number; lng: number; label: string };
+  origin: { lat: number; lng: number; label: string; isGpsActive?: boolean };
   pins: LocalMapPin[];
   selectedPinId: string;
   radiusKm: number | null;
@@ -99,10 +99,36 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
           />
         )}
 
-        {/* Reference Origin Marker */}
+        {/* Reference Origin Marker (Active GPS or Selected City) */}
         <g transform={`translate(${originPoint.x}, ${originPoint.y})`}>
-          <circle r="11" fill="#3E342B" fillOpacity="0.14" />
-          <circle r="4.5" fill="#3E342B" stroke="#FFFFFF" strokeWidth="1.5" />
+          <circle
+            r="15"
+            fill={origin.isGpsActive ? '#2A6F68' : '#3E342B'}
+            fillOpacity="0.16"
+          />
+          <circle
+            r="10"
+            fill="none"
+            stroke={origin.isGpsActive ? '#2A6F68' : '#3E342B'}
+            strokeWidth="1.5"
+            strokeOpacity="0.65"
+          />
+          <circle
+            r="5"
+            fill={origin.isGpsActive ? '#2A6F68' : '#3E342B'}
+            stroke="#FFFFFF"
+            strokeWidth="1.8"
+          />
+          <text
+            x="0"
+            y="-18"
+            textAnchor="middle"
+            className={`text-[10px] font-bold ${
+              origin.isGpsActive ? 'fill-[#2A6F68]' : 'fill-[#3E342B]'
+            }`}
+          >
+            {origin.isGpsActive ? 'Live GPS' : origin.label.split(',')[0]}
+          </text>
         </g>
 
         {/* Clickable Artisan & Gallery Pins */}

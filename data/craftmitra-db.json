@@ -302,7 +302,7 @@
         ]
       },
       "threeDConfig": {
-        "shape": "plate",
+        "shape": "textile",
         "materialType": "wood",
         "patternMotif": "geometric",
         "primaryHex": "#1D3557",
@@ -410,7 +410,7 @@
         ]
       },
       "threeDConfig": {
-        "shape": "plate",
+        "shape": "canvas",
         "materialType": "terracotta",
         "patternMotif": "floral",
         "primaryHex": "#A63A2B",
@@ -629,7 +629,7 @@
         ]
       },
       "threeDConfig": {
-        "shape": "plate",
+        "shape": "canvas",
         "materialType": "terracotta",
         "patternMotif": "floral",
         "primaryHex": "#FAF3E3",
@@ -684,7 +684,7 @@
         ]
       },
       "threeDConfig": {
-        "shape": "plate",
+        "shape": "tote",
         "materialType": "wood",
         "patternMotif": "geometric",
         "primaryHex": "#1D3557",

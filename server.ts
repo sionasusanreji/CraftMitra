@@ -57,8 +57,15 @@ function ensureDb(): DbState {
       }
     }
     for (const seedProduct of SEED_PRODUCTS) {
-      if (!products.some((p) => p.id === seedProduct.id)) {
+      const existing = products.find((p) => p.id === seedProduct.id);
+      if (!existing) {
         products.push(seedProduct);
+        dirty = true;
+      } else if (
+        existing.threeDConfig?.shape === 'plate' &&
+        seedProduct.threeDConfig.shape !== 'plate'
+      ) {
+        existing.threeDConfig.shape = seedProduct.threeDConfig.shape;
         dirty = true;
       }
     }
@@ -534,7 +541,7 @@ Available Artisans:
 ${JSON.stringify(artisanSummary)}
 
 Rules for threeDConfig:
-- shape must be one of: "vase", "tote", "organizer", "canvas", "lamp", "bowl", "sculpture", "plate", "concept" (pick "tote" for bags/pouches, "organizer" for desk organizers/wooden boxes/trays, "canvas" for paintings/framed wall art, "vase" for pots/planters/vases, "concept" when no specific form matches)
+- shape must be one of: "vase", "textile", "tote", "organizer", "canvas", "lamp", "bowl", "sculpture", "plate", "concept" (pick "textile" for carpets/rugs/tapestries/stoles, "tote" for bags/pouches, "organizer" for desk organizers/wooden boxes/trays, "canvas" for paintings/framed wall art, "sculpture" for brass/wood idols/statues, "lamp" for lamps/lanterns, "vase" ONLY for pots/planters/vases, "concept" when no specific form matches)
 - materialType must be one of: "ceramic", "brass", "wood", "recycled_glass", "terracotta"
 - patternMotif must be one of: "floral", "geometric", "tribal", "wave"
 - primaryHex, secondaryHex, accentHex must be valid 6-digit hex codes like "#1E3A5F"
