@@ -2,18 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
-  MapPin,
   Recycle,
   Search,
   Sparkles,
 } from 'lucide-react';
 import { CraftArtwork } from './CraftArtwork';
-import {
-  formatDistanceKm,
-  getDistanceKm,
-  parsePriceINR,
-  type UserLocation,
-} from '../utils/geolocation';
+import { parsePriceINR } from '../utils/geolocation';
 import type { AISearchResponse, Artisan, CraftCategory, Product } from '../types/craftmitra';
 
 export type CatalogCategoryFilter = 'All' | CraftCategory;
@@ -28,7 +22,6 @@ export type CatalogSortOption =
 interface CatalogViewProps {
   products: Product[];
   artisans: Artisan[];
-  userLocation: UserLocation;
   initialCategory?: CatalogCategoryFilter;
   initialOnlyUpcycled?: boolean;
   initialOnlyCustomizable?: boolean;
@@ -39,6 +32,7 @@ interface CatalogViewProps {
   onClearAiSearch?: () => void;
   onBackToHome: () => void;
   onSelectProduct: (product: Product) => void;
+  onSelectArtisan: (artisan: Artisan) => void;
 }
 
 const CATEGORY_PILLS: Array<{ id: CatalogCategoryFilter; label: string }> = [
@@ -56,7 +50,6 @@ const PAGE_SIZE = 6;
 export const CatalogView: React.FC<CatalogViewProps> = ({
   products,
   artisans,
-  userLocation,
   initialCategory = 'All',
   initialOnlyUpcycled = false,
   initialOnlyCustomizable = false,
@@ -67,12 +60,12 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   onClearAiSearch,
   onBackToHome,
   onSelectProduct,
+  onSelectArtisan,
 }) => {
   const [categoryFilter, setCategoryFilter] =
     useState<CatalogCategoryFilter>(initialCategory);
   const [onlyUpcycled, setOnlyUpcycled] = useState(initialOnlyUpcycled);
   const [onlyCustomizable, setOnlyCustomizable] = useState(initialOnlyCustomizable);
-  const [locationScope, setLocationScope] = useState<'all' | 'near-me'>('all');
   const [searchTerm, setSearchTerm] = useState(initialSearchQuery);
   const [sortBy, setSortBy] = useState<CatalogSortOption>('featured');
   const [visibleCount, setVisibleCount] = useState(initialVisibleCount);
@@ -108,8 +101,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           p.description.toLowerCase().includes(q) ||
           p.craftDna.origin.toLowerCase().includes(q) ||
           p.craftDna.materials.some((m) => m.toLowerCase().includes(q)) ||
-          (maker?.name.toLowerCase().includes(q) ?? false) ||
-          (maker?.city.toLowerCase().includes(q) ?? false)
+          (maker?.name.toLowerCase().includes(q) ?? false)
         );
       });
     }
@@ -130,24 +122,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       list = list.filter((p) => p.customizable);
     }
 
-    const getMakerDistance = (p: Product): number => {
-      const maker = artisans.find((a) => a.id === p.artisanId);
-      if (!maker) return Number.POSITIVE_INFINITY;
-      return getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng);
-    };
-
-    if (locationScope === 'near-me') {
-      list = list.filter((p) => {
-        const maker = artisans.find((a) => a.id === p.artisanId);
-        if (!maker) return false;
-        const cityMatch =
-          !userLocation.isGpsActive &&
-          maker.city.toLowerCase() === userLocation.city.toLowerCase();
-        const dist = getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng);
-        return cityMatch || dist <= 250;
-      });
-    }
-
     if (sortBy === 'price-asc') {
       list.sort((a, b) => parsePriceINR(a.priceINR) - parsePriceINR(b.priceINR));
     } else if (sortBy === 'price-desc') {
@@ -158,19 +132,15 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       );
     } else if (sortBy === 'title-asc') {
       list.sort((a, b) => a.title.localeCompare(b.title));
-    } else if (locationScope === 'near-me') {
-      list.sort((a, b) => getMakerDistance(a) - getMakerDistance(b));
     }
 
     return list;
   }, [
     products,
     artisans,
-    userLocation,
     categoryFilter,
     onlyUpcycled,
     onlyCustomizable,
-    locationScope,
     searchTerm,
     sortBy,
     aiSearchResult,
@@ -183,7 +153,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     setCategoryFilter('All');
     setOnlyUpcycled(false);
     setOnlyCustomizable(false);
-    setLocationScope('all');
     setSearchTerm('');
     setSortBy('featured');
     updateVisibleCount(PAGE_SIZE);
@@ -228,72 +197,31 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 setSearchTerm(e.target.value);
                 updateVisibleCount(PAGE_SIZE);
               }}
-              placeholder="Filter crafts by title, material, city, or artisan..."
+              placeholder="Filter crafts by title, material, or artisan..."
               className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-3 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            {/* All Locations vs Near Me toggle */}
-            <div
-              role="group"
-              aria-label="Location filter"
-              className="inline-flex items-center rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] p-1"
+          <div className="flex items-center gap-2">
+            <ArrowUpDown className="h-4 w-4 text-[#6C5E52]" />
+            <label htmlFor="catalog-sort" className="text-xs font-semibold text-[#6C5E52]">
+              Sort by:
+            </label>
+            <select
+              id="catalog-sort"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as CatalogSortOption);
+                updateVisibleCount(PAGE_SIZE);
+              }}
+              className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  setLocationScope('all');
-                  updateVisibleCount(PAGE_SIZE);
-                }}
-                aria-pressed={locationScope === 'all'}
-                className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  locationScope === 'all'
-                    ? 'bg-white text-[#3E342B] shadow-sm'
-                    : 'text-[#6C5E52] hover:text-[#3E342B]'
-                }`}
-              >
-                All Locations
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLocationScope('near-me');
-                  updateVisibleCount(PAGE_SIZE);
-                }}
-                aria-pressed={locationScope === 'near-me'}
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  locationScope === 'near-me'
-                    ? 'bg-[#8B5E3C] text-white shadow-sm'
-                    : 'text-[#6C5E52] hover:text-[#3E342B]'
-                }`}
-              >
-                <MapPin className="h-3.5 w-3.5" />
-                <span>Near Me ({userLocation.isGpsActive ? 'GPS' : userLocation.city})</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <ArrowUpDown className="h-4 w-4 text-[#6C5E52]" />
-              <label htmlFor="catalog-sort" className="text-xs font-semibold text-[#6C5E52]">
-                Sort by:
-              </label>
-              <select
-                id="catalog-sort"
-                value={sortBy}
-                onChange={(e) => {
-                  setSortBy(e.target.value as CatalogSortOption);
-                  updateVisibleCount(PAGE_SIZE);
-                }}
-                className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
-              >
-                <option value="featured">Featured</option>
-                <option value="price-asc">Price: Low to High</option>
-                <option value="price-desc">Price: High to Low</option>
-                <option value="artisan-share">Highest Artisan Share %</option>
-                <option value="title-asc">Name: A to Z</option>
-              </select>
-            </div>
+              <option value="featured">Featured</option>
+              <option value="price-asc">Price: Low to High</option>
+              <option value="price-desc">Price: High to Low</option>
+              <option value="artisan-share">Highest Artisan Share %</option>
+              <option value="title-asc">Name: A to Z</option>
+            </select>
           </div>
         </div>
 
@@ -382,59 +310,41 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       {visibleProducts.length === 0 ? (
         <div className="rounded-2xl border border-[#DFD3BF] bg-white p-12 text-center">
           <p className="font-display text-lg font-semibold text-[#3E342B]">
-            {locationScope === 'near-me'
-              ? `No nearby crafts found within 250 km of ${userLocation.city}.`
-              : 'No crafts match your active filters.'}
+            No crafts match your active filters.
           </p>
           <p className="mt-1 text-sm text-[#6C5E52]">
-            {locationScope === 'near-me'
-              ? 'Switch back to All Locations to browse workshops across India, or adjust your category filter.'
-              : 'Try clearing a category, upcycled, or customizable pill to view the full collection.'}
+            Try clearing a category, upcycled, or customizable pill to view the full collection.
           </p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-            {locationScope === 'near-me' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setLocationScope('all');
-                  updateVisibleCount(PAGE_SIZE);
-                }}
-                className="rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#744C2F]"
-              >
-                Reset to All Locations
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={resetAllFilters}
-              className={`rounded-lg px-5 py-2.5 text-xs font-semibold ${
-                locationScope === 'near-me'
-                  ? 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]'
-                  : 'bg-[#8B5E3C] text-white hover:bg-[#744C2F]'
-              }`}
-            >
-              Reset Catalog Filters
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={resetAllFilters}
+            className="mt-4 rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#744C2F]"
+          >
+            Reset Catalog Filters
+          </button>
         </div>
       ) : (
         <>
           <div className="grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
             {visibleProducts.map((product) => {
               const maker = artisans.find((a) => a.id === product.artisanId);
-              const distanceKm = maker
-                ? getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng)
-                : null;
               const isUpcycled = Boolean(
                 product.isTrashToArt || product.category === 'Trash into Art',
               );
 
               return (
-                <button
+                <div
                   key={product.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectProduct(product)}
-                  className="group flex flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectProduct(product);
+                    }
+                  }}
+                  className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5E3C]"
                 >
                   <CraftArtwork
                     artworkKey={product.artworkKey}
@@ -447,15 +357,34 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       <h2 className="font-display text-lg font-semibold text-[#3E342B] group-hover:text-[#8B5E3C]">
                         {product.title}
                       </h2>
-                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs text-[#6C5E52]">
-                          {maker?.name ?? 'Master Artisan'} · {maker?.city ?? 'India'}
-                        </p>
-                        {distanceKm !== null && (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]">
-                            <MapPin className="h-3 w-3 text-[#8B5E3C]" />
-                            <span>{formatDistanceKm(distanceKm)}</span>
-                          </span>
+                      <div className="mt-1">
+                        {maker ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectArtisan(maker);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.stopPropagation();
+                              }
+                            }}
+                            title={`View ${maker.name}'s Storefront`}
+                            className="group/artist inline-flex flex-wrap items-center gap-1 text-left text-xs font-medium text-[#6C5E52] transition-colors hover:text-[#8B5E3C] focus:outline-none focus-visible:text-[#8B5E3C]"
+                          >
+                            <span className="underline decoration-transparent underline-offset-2 transition-colors group-hover/artist:decoration-[#8B5E3C] group-focus-visible/artist:decoration-[#8B5E3C]">
+                              {maker.name}
+                            </span>
+                            <span className="text-[#8A7B6D] transition-colors group-hover/artist:text-[#8B5E3C]">
+                              · {maker.city}
+                            </span>
+                            <span className="ml-1 inline-flex items-center rounded bg-[#8B5E3C]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#8B5E3C] opacity-0 transition-opacity duration-150 group-hover/artist:opacity-100 group-focus-visible/artist:opacity-100">
+                              View Storefront →
+                            </span>
+                          </button>
+                        ) : (
+                          <p className="text-xs text-[#6C5E52]">Master Artisan · India</p>
                         )}
                       </div>
                     </div>
@@ -480,7 +409,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       )}
                     </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

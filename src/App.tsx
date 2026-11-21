@@ -20,8 +20,6 @@ import {
 } from './data/seedData';
 import {
   DEFAULT_USER_LOCATION,
-  formatDistanceKm,
-  getDistanceKm,
   locationFromCity,
   parsePriceINR,
   requestUserLocation,
@@ -75,7 +73,6 @@ export default function App() {
 
   // Filters & Smart AI Search
   const [activeFilter, setActiveFilter] = useState<FilterTab>('All');
-  const [exploreLocationScope, setExploreLocationScope] = useState<'all' | 'near-me'>('all');
   const [exploreSortBy, setExploreSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchImage, setSearchImage] = useState<{
@@ -90,7 +87,7 @@ export default function App() {
   // Selected Dynamic Entities & Drawers
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [productReturnPage, setProductReturnPage] = useState<'home' | 'catalog' | 'artisan-profile'>('home');
-  const [artisanReturnPage, setArtisanReturnPage] = useState<'home' | 'all-artisans' | 'product-detail'>('home');
+  const [artisanReturnPage, setArtisanReturnPage] = useState<'home' | 'all-artisans' | 'product-detail' | 'catalog'>('home');
   const [openCustomizerOnDetail, setOpenCustomizerOnDetail] = useState(false);
   const [selectedArtisan, setSelectedArtisan] = useState<Artisan | null>(null);
   const [catalogVisibleCount, setCatalogVisibleCount] = useState(6);
@@ -251,12 +248,14 @@ export default function App() {
 
   const openArtisanStorefront = (artisan: Artisan) => {
     saveCurrentScroll();
-    const origin: 'home' | 'all-artisans' | 'product-detail' =
+    const origin: 'home' | 'all-artisans' | 'product-detail' | 'catalog' =
       activePage === 'all-artisans'
         ? 'all-artisans'
         : activePage === 'product-detail'
           ? 'product-detail'
-          : 'home';
+          : activePage === 'catalog'
+            ? 'catalog'
+            : 'home';
     setArtisanReturnPage(origin);
     setSelectedArtisan(artisan);
     navigateTo('artisan-profile');
@@ -395,31 +394,11 @@ export default function App() {
       list = list.filter((p) => p.category === activeFilter);
     }
 
-    const getMakerDistance = (p: Product): number => {
-      const maker = artisans.find((a) => a.id === p.artisanId);
-      if (!maker) return Number.POSITIVE_INFINITY;
-      return getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng);
-    };
-
-    if (exploreLocationScope === 'near-me') {
-      list = list.filter((p) => {
-        const maker = artisans.find((a) => a.id === p.artisanId);
-        if (!maker) return false;
-        const cityMatch =
-          !userLocation.isGpsActive &&
-          maker.city.toLowerCase() === userLocation.city.toLowerCase();
-        const dist = getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng);
-        return cityMatch || dist <= 250;
-      });
-    }
-
     const sorted = [...list];
     if (exploreSortBy === 'price-asc') {
       sorted.sort((a, b) => parsePriceINR(a.priceINR) - parsePriceINR(b.priceINR));
     } else if (exploreSortBy === 'price-desc') {
       sorted.sort((a, b) => parsePriceINR(b.priceINR) - parsePriceINR(a.priceINR));
-    } else if (exploreLocationScope === 'near-me') {
-      sorted.sort((a, b) => getMakerDistance(a) - getMakerDistance(b));
     }
 
     return sorted;
@@ -427,9 +406,7 @@ export default function App() {
     products,
     artisans,
     activeFilter,
-    exploreLocationScope,
     exploreSortBy,
-    userLocation,
     searchQuery,
     aiSearchResult,
   ]);
@@ -1038,7 +1015,6 @@ export default function App() {
           key={catalogSeed.key}
           products={products}
           artisans={artisans}
-          userLocation={userLocation}
           initialCategory={catalogSeed.category}
           initialOnlyUpcycled={catalogSeed.onlyUpcycled}
           initialOnlyCustomizable={catalogSeed.onlyCustomizable}
@@ -1053,6 +1029,7 @@ export default function App() {
           }}
           onBackToHome={() => returnWithPreservedScroll('home')}
           onSelectProduct={(prod) => openProductDetail(prod, false, 'catalog')}
+          onSelectArtisan={openArtisanStorefront}
         />
       ) : activePage === 'product-detail' && selectedProduct ? (
         <ProductDetailView
@@ -1089,7 +1066,9 @@ export default function App() {
               ? 'Back to Directory'
               : artisanReturnPage === 'product-detail'
                 ? 'Back to Craft'
-                : 'Back to Home'
+                : artisanReturnPage === 'catalog'
+                  ? 'Back to Catalog'
+                  : 'Back to Home'
           }
           onBackToHome={() => returnWithPreservedScroll(artisanReturnPage)}
           onViewAllArtisans={() => navigateTo('all-artisans')}
@@ -1187,7 +1166,7 @@ export default function App() {
               </button>
             </div>
 
-            {/* Category Filter Bar + All Locations / Near Me + Sort by */}
+            {/* Category Filter Bar + Featured / Price Sort */}
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[#E9DDC8] p-1.5">
                 {FILTER_TABS.map((tab) => (
@@ -1206,59 +1185,24 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                {/* All Locations vs Near Me toggle */}
-                <div
-                  role="group"
-                  aria-label="Explore Crafts location filter"
-                  className="inline-flex items-center rounded-xl border border-[#DFD3BF] bg-[#E9DDC8] p-1"
+              {/* Sort by dropdown */}
+              <div className="flex items-center gap-2 rounded-xl border border-[#DFD3BF] bg-white px-3 py-2">
+                <ArrowUpDown className="h-3.5 w-3.5 text-[#8B5E3C]" />
+                <label htmlFor="explore-sort" className="text-xs font-semibold text-[#6C5E52]">
+                  Sort by
+                </label>
+                <select
+                  id="explore-sort"
+                  value={exploreSortBy}
+                  onChange={(e) =>
+                    setExploreSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc')
+                  }
+                  className="bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none"
                 >
-                  <button
-                    type="button"
-                    onClick={() => setExploreLocationScope('all')}
-                    aria-pressed={exploreLocationScope === 'all'}
-                    className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      exploreLocationScope === 'all'
-                        ? 'border border-[#A3A17A]/60 bg-white text-[#3E342B] shadow-sm'
-                        : 'text-[#6C5E52] hover:text-[#3E342B]'
-                    }`}
-                  >
-                    All Locations
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExploreLocationScope('near-me')}
-                    aria-pressed={exploreLocationScope === 'near-me'}
-                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      exploreLocationScope === 'near-me'
-                        ? 'bg-[#8B5E3C] text-white shadow-sm'
-                        : 'text-[#6C5E52] hover:text-[#3E342B]'
-                    }`}
-                  >
-                    <MapPin className="h-3.5 w-3.5" />
-                    <span>Near Me ({userLocation.isGpsActive ? 'GPS' : userLocation.city})</span>
-                  </button>
-                </div>
-
-                {/* Sort by dropdown */}
-                <div className="flex items-center gap-2 rounded-xl border border-[#DFD3BF] bg-white px-3 py-1.5">
-                  <ArrowUpDown className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                  <label htmlFor="explore-sort" className="text-xs font-semibold text-[#6C5E52]">
-                    Sort by
-                  </label>
-                  <select
-                    id="explore-sort"
-                    value={exploreSortBy}
-                    onChange={(e) =>
-                      setExploreSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc')
-                    }
-                    className="bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none"
-                  >
-                    <option value="featured">Featured</option>
-                    <option value="price-asc">Price: Low to High</option>
-                    <option value="price-desc">Price: High to Low</option>
-                  </select>
-                </div>
+                  <option value="featured">Featured</option>
+                  <option value="price-asc">Price: Low to High</option>
+                  <option value="price-desc">Price: High to Low</option>
+                </select>
               </div>
             </div>
 
@@ -1297,57 +1241,43 @@ export default function App() {
             ) : filteredProducts.length === 0 ? (
               <div className="mt-8 rounded-xl border border-[#DFD3BF] bg-white p-10 text-center">
                 <p className="font-display text-lg font-semibold text-[#3E342B]">
-                  {exploreLocationScope === 'near-me'
-                    ? `No crafts found near ${userLocation.city} for the selected category.`
-                    : 'No crafts match your current filter or search.'}
+                  No crafts match your current filter or search.
                 </p>
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
-                  {exploreLocationScope === 'near-me' && (
-                    <button
-                      type="button"
-                      onClick={() => setExploreLocationScope('all')}
-                      className="rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#744C2F]"
-                    >
-                      Reset to All Locations
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveFilter('All');
-                      setExploreLocationScope('all');
-                      setSearchQuery('');
-                      setSearchImage(null);
-                      setAiSearchResult(null);
-                    }}
-                    className={`rounded-lg px-4 py-2 text-xs font-semibold ${
-                      exploreLocationScope === 'near-me'
-                        ? 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]'
-                        : 'bg-[#8B5E3C] text-white'
-                    }`}
-                  >
-                    Show All Handicrafts
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveFilter('All');
+                    setSearchQuery('');
+                    setSearchImage(null);
+                    setAiSearchResult(null);
+                  }}
+                  className="mt-3 rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Show All Handicrafts
+                </button>
               </div>
             ) : (
               <>
                 <div className="mt-8 grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
                   {filteredProducts.slice(0, 6).map((product) => {
                     const maker = artisans.find((a) => a.id === product.artisanId);
-                    const distanceKm = maker
-                      ? getDistanceKm(userLocation.lat, userLocation.lng, maker.lat, maker.lng)
-                      : null;
                     const isUpcycled = Boolean(
                       product.isTrashToArt || product.category === 'Trash into Art',
                     );
 
                     return (
-                      <button
+                      <div
                         key={product.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => openProductDetail(product, false, 'home')}
-                        className="group flex flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openProductDetail(product, false, 'home');
+                          }
+                        }}
+                        className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5E3C]"
                       >
                         <CraftArtwork
                           artworkKey={product.artworkKey}
@@ -1360,15 +1290,34 @@ export default function App() {
                             <h3 className="font-display text-lg font-semibold text-[#3E342B] group-hover:text-[#8B5E3C]">
                               {product.title}
                             </h3>
-                            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                              <p className="text-xs text-[#6C5E52]">
-                                {maker?.name ?? 'Master Artisan'} · {maker?.city ?? 'India'}
-                              </p>
-                              {distanceKm !== null && (
-                                <span className="inline-flex items-center gap-1 rounded-md border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]">
-                                  <MapPin className="h-3 w-3 text-[#8B5E3C]" />
-                                  <span>{formatDistanceKm(distanceKm)}</span>
-                                </span>
+                            <div className="mt-1">
+                              {maker ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openArtisanStorefront(maker);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.stopPropagation();
+                                    }
+                                  }}
+                                  title={`View ${maker.name}'s Storefront`}
+                                  className="group/artist inline-flex flex-wrap items-center gap-1 text-left text-xs font-medium text-[#6C5E52] transition-colors hover:text-[#8B5E3C] focus:outline-none focus-visible:text-[#8B5E3C]"
+                                >
+                                  <span className="underline decoration-transparent underline-offset-2 transition-colors group-hover/artist:decoration-[#8B5E3C] group-focus-visible/artist:decoration-[#8B5E3C]">
+                                    {maker.name}
+                                  </span>
+                                  <span className="text-[#8A7B6D] transition-colors group-hover/artist:text-[#8B5E3C]">
+                                    · {maker.city}
+                                  </span>
+                                  <span className="ml-1 inline-flex items-center rounded bg-[#8B5E3C]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#8B5E3C] opacity-0 transition-opacity duration-150 group-hover/artist:opacity-100 group-focus-visible/artist:opacity-100">
+                                    View Storefront →
+                                  </span>
+                                </button>
+                              ) : (
+                                <p className="text-xs text-[#6C5E52]">Master Artisan · India</p>
                               )}
                             </div>
                           </div>
@@ -1393,7 +1342,7 @@ export default function App() {
                             )}
                           </div>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -1472,45 +1421,69 @@ export default function App() {
               </div>
 
               <div className="mt-8 grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-4">
-                {trashToArtProducts.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex flex-col justify-between overflow-hidden rounded-xl border border-[#DFD3BF] bg-white"
-                  >
-                    <CraftArtwork
-                      artworkKey={item.artworkKey}
-                      title={item.title}
-                      imageDataUrl={item.imageDataUrl}
-                    />
-                    <div className="flex flex-1 flex-col justify-between p-5">
-                      <div>
-                        <p className="font-mono text-xs font-medium text-[#5E5C3E]">
-                          {item.craftDna.wasteDivertedKg
-                            ? `${item.craftDna.wasteDivertedKg} kg waste reclaimed`
-                            : '100% Upcycled Materials'}
-                        </p>
-                        <h3 className="mt-1 font-display text-lg font-semibold text-[#3E342B]">
-                          {item.title}
-                        </h3>
-                        <p className="mt-1.5 text-xs leading-relaxed text-[#6C5E52]">
-                          {item.craftDna.sustainabilityNote}
-                        </p>
-                      </div>
-                      <div className="mt-4 flex items-center justify-between border-t border-[#E9DDC8] pt-3">
-                        <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
-                          ₹{item.priceINR.toLocaleString('en-IN')}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => openProductDetail(item, false)}
-                          className="text-xs font-semibold text-[#8B5E3C] hover:underline"
-                        >
-                          Inspect Craft DNA →
-                        </button>
+                {trashToArtProducts.map((item) => {
+                  const maker = artisans.find((a) => a.id === item.artisanId);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-col justify-between overflow-hidden rounded-xl border border-[#DFD3BF] bg-white"
+                    >
+                      <CraftArtwork
+                        artworkKey={item.artworkKey}
+                        title={item.title}
+                        imageDataUrl={item.imageDataUrl}
+                      />
+                      <div className="flex flex-1 flex-col justify-between p-5">
+                        <div>
+                          <p className="font-mono text-xs font-medium text-[#5E5C3E]">
+                            {item.craftDna.wasteDivertedKg
+                              ? `${item.craftDna.wasteDivertedKg} kg waste reclaimed`
+                              : '100% Upcycled Materials'}
+                          </p>
+                          <h3 className="mt-1 font-display text-lg font-semibold text-[#3E342B]">
+                            {item.title}
+                          </h3>
+                          {maker && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openArtisanStorefront(maker);
+                              }}
+                              title={`View ${maker.name}'s Storefront`}
+                              className="group/artist mt-1 inline-flex flex-wrap items-center gap-1 text-left text-xs font-medium text-[#6C5E52] transition-colors hover:text-[#8B5E3C] focus:outline-none focus-visible:text-[#8B5E3C]"
+                            >
+                              <span className="underline decoration-transparent underline-offset-2 transition-colors group-hover/artist:decoration-[#8B5E3C] group-focus-visible/artist:decoration-[#8B5E3C]">
+                                {maker.name}
+                              </span>
+                              <span className="text-[#8A7B6D] transition-colors group-hover/artist:text-[#8B5E3C]">
+                                · {maker.city}
+                              </span>
+                              <span className="ml-1 inline-flex items-center rounded bg-[#8B5E3C]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#8B5E3C] opacity-0 transition-opacity duration-150 group-hover/artist:opacity-100 group-focus-visible/artist:opacity-100">
+                                View Storefront →
+                              </span>
+                            </button>
+                          )}
+                          <p className="mt-1.5 text-xs leading-relaxed text-[#6C5E52]">
+                            {item.craftDna.sustainabilityNote}
+                          </p>
+                        </div>
+                        <div className="mt-4 flex items-center justify-between border-t border-[#E9DDC8] pt-3">
+                          <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
+                            ₹{item.priceINR.toLocaleString('en-IN')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openProductDetail(item, false)}
+                            className="text-xs font-semibold text-[#8B5E3C] hover:underline"
+                          >
+                            Inspect Craft DNA →
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </section>

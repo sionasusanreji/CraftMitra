@@ -150,23 +150,7 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-1.5">
-              <label htmlFor="spotlight-city-filter" className="text-[11px] font-semibold text-[#6C5E52]">
-                City
-              </label>
-              <select
-                id="spotlight-city-filter"
-                value={cityFilter}
-                onChange={(e) => setCityFilter(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none"
-              >
-                {cityOptions.map((city) => (
-                  <option key={city} value={city}>
-                    {city === 'All' ? 'All Cities' : city}
-                  </option>
-                ))}
-              </select>
-            </div>
+            
 
             <div className="flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-1.5">
               <label htmlFor="spotlight-sort-by" className="text-[11px] font-semibold text-[#6C5E52]">
