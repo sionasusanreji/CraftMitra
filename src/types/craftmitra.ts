@@ -8,6 +8,7 @@ export type ActivePage =
   | 'artisan-profile'
   | 'artisan-dashboard';
 
+export type AuthRole = 'guest' | 'buyer' | 'artisan';
 export type UserRole = 'buyer' | 'artisan';
 export type ActiveAccountMode = 'buyer' | 'artisan';
 
@@ -19,6 +20,32 @@ export interface UserSession {
   hasSellerAccess: boolean;
   activeMode: ActiveAccountMode;
   artisanId?: string;
+}
+
+export type StudioCraftId = 'vase' | 'lamp' | 'textile' | 'sculpture' | 'tote';
+export type StudioSizeId = 'Small' | 'Medium' | 'Large';
+
+export interface SavedCustomDesign {
+  id: string;
+  configKey: string;
+  title: string;
+  craftType: StudioCraftId;
+  craftLabel: string;
+  category: CraftCategory;
+  primaryColor: string;
+  accentColor: string;
+  finish: SurfaceFinishType;
+  finishLabel: string;
+  motif: ThreeDMotif;
+  motifLabel: string;
+  patternDensity: number;
+  size: StudioSizeId;
+  customDimensions: string;
+  productionBrief: string;
+  estimatedPriceINR: number;
+  lampGlowEnabled?: boolean;
+  artisanId?: string;
+  savedAt: string;
 }
 
 export type CraftCategory =
@@ -38,7 +65,12 @@ export type OrderStatus =
   | 'Out for Delivery'
   | 'Delivered';
 
-export type PaymentMethod = 'UPI' | 'Card' | 'NetBanking' | 'Cash on Delivery';
+export type PaymentMethod =
+  | 'UPI'
+  | 'Card'
+  | 'Net Banking'
+  | 'NetBanking'
+  | 'Cash on Delivery';
 
 export type ThreeDShape =
   | 'vase'
@@ -169,6 +201,7 @@ export interface Order {
   city: string;
   pincode: string;
   paymentMethod: PaymentMethod;
+  paymentDetail?: string;
   paymentStatus: 'Paid' | 'COD Pending';
   status: OrderStatus;
   items: OrderItem[];

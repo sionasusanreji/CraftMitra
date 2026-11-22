@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Award, Clock, MapPin, Recycle, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Award, Clock, MapPin, Recycle, ShieldCheck, ShoppingBag } from 'lucide-react';
 import { CraftArtwork } from './CraftArtwork';
 import type { Artisan, Product } from '../types/craftmitra';
 
@@ -7,6 +7,8 @@ interface ArtisanProfileViewProps {
   artisan: Artisan;
   products: Product[];
   backLabel?: string;
+  loggedInArtisanId?: string;
+  onAddToCart?: (product: Product) => void;
   onBackToHome: () => void;
   onViewAllArtisans: () => void;
   onSelectProduct: (product: Product) => void;
@@ -16,6 +18,8 @@ export const ArtisanProfileView: React.FC<ArtisanProfileViewProps> = ({
   artisan,
   products,
   backLabel = 'Back',
+  loggedInArtisanId,
+  onAddToCart,
   onBackToHome,
   onViewAllArtisans,
   onSelectProduct,
@@ -140,12 +144,22 @@ export const ArtisanProfileView: React.FC<ArtisanProfileViewProps> = ({
                 : product.customizable
                   ? 'Customizable'
                   : null;
+              const isOwnListing = Boolean(
+                loggedInArtisanId && product.artisanId === loggedInArtisanId,
+              );
               return (
-                <button
+                <div
                   key={product.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectProduct(product)}
-                  className="group flex flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectProduct(product);
+                    }
+                  }}
+                  className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5E3C]"
                 >
                   <div className="relative w-full">
                     <CraftArtwork
@@ -153,6 +167,11 @@ export const ArtisanProfileView: React.FC<ArtisanProfileViewProps> = ({
                       title={product.title}
                       imageDataUrl={product.imageDataUrl}
                     />
+                    {isOwnListing && (
+                      <span className="absolute top-3 left-3 z-10 rounded-full border border-[#8B5E3C]/35 bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C] shadow-sm backdrop-blur-sm">
+                        Your Listing
+                      </span>
+                    )}
                     {badgeLabel && (
                       <span
                         className={`absolute right-3 top-3 rounded-md px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
@@ -174,11 +193,52 @@ export const ArtisanProfileView: React.FC<ArtisanProfileViewProps> = ({
                         {artisan.name} · {artisan.city}
                       </p>
                     </div>
-                    <p className="mt-4 font-mono text-base font-semibold tabular-nums text-[#3E342B]">
-                      ₹{product.priceINR.toLocaleString('en-IN')}
-                    </p>
+                    <div className="mt-4 space-y-3">
+                      <p className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
+                        ₹{product.priceINR.toLocaleString('en-IN')}
+                      </p>
+                      {onAddToCart && (
+                        <div className="flex items-center justify-between gap-2 border-t border-[#E9DDC8] pt-3">
+                          {isOwnListing ? (
+                            <span className="inline-flex items-center rounded-full border border-[#8B5E3C]/30 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
+                              Your Listing
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-[#6C5E52]">
+                              {product.stock > 0 ? `${product.stock} in stock` : 'Made to order'}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isOwnListing}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddToCart(product);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.stopPropagation();
+                              }
+                            }}
+                            title={
+                              isOwnListing
+                                ? 'You cannot add your own studio listing to cart'
+                                : `Add ${product.title} to cart`
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              isOwnListing
+                                ? 'cursor-not-allowed border border-[#DFD3BF] bg-[#F7F2E8] text-[#8A7B6D] opacity-65'
+                                : 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white'
+                            }`}
+                          >
+                            <ShoppingBag className="h-3.5 w-3.5" />
+                            <span>Add to Cart</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Box,
   Check,
   CheckCircle2,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Craft3DViewer } from './Craft3DViewer';
 import { CraftArtwork } from './CraftArtwork';
+import { computeDesignConfigKey } from '../utils/designConfigKey';
 import {
   formatDistanceKm,
   getDistanceKm,
@@ -28,19 +30,35 @@ import type {
   Artisan,
   CraftCategory,
   PaymentMethod,
+  SavedCustomDesign,
+  StudioCraftId,
+  StudioSizeId,
   SurfaceFinishType,
   ThreeDConfig,
   ThreeDMaterial,
   ThreeDMotif,
+  UserSession,
 } from '../types/craftmitra';
 
 interface CustomStudioScratchViewProps {
   artisans: Artisan[];
   userLocation: UserLocation;
+  currentUser?: UserSession | null;
+  savedDesigns?: SavedCustomDesign[];
+  designToLoad?: SavedCustomDesign | null;
   isRequestingGps: boolean;
   geoNotice: string | null;
   onRequestGps: () => void;
   onBackToHome: () => void;
+  onRequestAuth?: (
+    prompt: string,
+    onAuthenticated: (session: UserSession) => void,
+  ) => void;
+  onSaveDesign?: (
+    design: Omit<SavedCustomDesign, 'id' | 'savedAt'>,
+    sessionOverride?: UserSession,
+  ) => void;
+  onDesignLoaded?: () => void;
   onSubmitCustomOrder: (payload: {
     buyerName: string;
     buyerEmail: string;
@@ -61,9 +79,6 @@ interface CustomStudioScratchViewProps {
   }) => Promise<{ orderId?: string }>;
   onOpenOrderTracking: () => void;
 }
-
-type StudioCraftId = 'vase' | 'lamp' | 'textile' | 'sculpture' | 'tote';
-type StudioSizeId = 'Small' | 'Medium' | 'Large';
 
 interface BaseCraftTemplate {
   id: StudioCraftId;
@@ -709,10 +724,16 @@ function resolveArtisanForStudio(
 export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = ({
   artisans,
   userLocation,
+  currentUser = null,
+  savedDesigns = [],
+  designToLoad = null,
   isRequestingGps,
   geoNotice,
   onRequestGps,
   onBackToHome,
+  onRequestAuth,
+  onSaveDesign,
+  onDesignLoaded,
   onSubmitCustomOrder,
   onOpenOrderTracking,
 }) => {
@@ -746,8 +767,10 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   const [artisanManuallySwitched, setArtisanManuallySwitched] = useState(false);
 
   // Order Request Form State
-  const [buyerName, setBuyerName] = useState('');
-  const [buyerEmail, setBuyerEmail] = useState('');
+  const [buyerName, setBuyerName] = useState(currentUser?.name ?? '');
+  const [buyerEmail, setBuyerEmail] = useState(
+    currentUser?.emailOrPhone?.includes('@') ? currentUser.emailOrPhone : '',
+  );
   const [buyerPhone, setBuyerPhone] = useState('');
   const [shippingAddress, setShippingAddress] = useState('');
   const [city, setCity] = useState('Mumbai');
@@ -759,10 +782,57 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    if (currentUser) {
+      setBuyerName((prev) => prev || currentUser.name);
+      if (currentUser.emailOrPhone.includes('@')) {
+        setBuyerEmail((prev) => prev || currentUser.emailOrPhone);
+      }
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
     return () => {
       if (aiTimerRef.current) clearTimeout(aiTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!designToLoad) return;
+    const craftTemplate =
+      BASE_CRAFTS.find((c) => c.id === designToLoad.craftType) ?? BASE_CRAFTS[0];
+    setSelectedCraftId(craftTemplate.id);
+    setPrimaryHex(designToLoad.primaryColor);
+    setAccentHex(designToLoad.accentColor);
+    setSurfaceFinish(designToLoad.finish);
+    setMotif(designToLoad.motif);
+    setPatternDensity(designToLoad.patternDensity ?? 1.1);
+    setSize(designToLoad.size);
+    setCustomDimensions(
+      designToLoad.customDimensions || craftTemplate.dimensionsBySize[designToLoad.size],
+    );
+    if (typeof designToLoad.lampGlowEnabled === 'boolean') {
+      setLampGlowEnabled(designToLoad.lampGlowEnabled);
+    }
+    const standardPreset = craftTemplate.dimensionsBySize[designToLoad.size];
+    if (designToLoad.customDimensions && designToLoad.customDimensions !== standardPreset) {
+      const parsedDims = parseBriefTo3DSettings(
+        designToLoad.customDimensions,
+        craftTemplate.id,
+      );
+      setCustomWidthScale(parsedDims.widthScale ?? null);
+      setCustomHeightScale(parsedDims.heightScale ?? null);
+    } else {
+      setCustomWidthScale(null);
+      setCustomHeightScale(null);
+    }
+    setIsBriefManuallyEdited(true);
+    setProductionBrief(designToLoad.productionBrief);
+    setBriefSyncStatus(`Loaded saved design: ${designToLoad.title}`);
+    setMatchRevealed(false);
+    setSubmitSuccess(null);
+    setSubmitError(null);
+    onDesignLoaded?.();
+  }, [designToLoad, onDesignLoaded]);
 
   const selectedCraft = useMemo(
     () => BASE_CRAFTS.find((c) => c.id === selectedCraftId) ?? null,
@@ -1122,22 +1192,106 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
     setSubmitError(null);
   };
 
-  const handleSubmitOrderRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const currentConfigKey = useMemo(() => {
+    if (!selectedCraft) return '';
+    return computeDesignConfigKey({
+      craftType: selectedCraft.id,
+      primaryColor: primaryHex,
+      accentColor: accentHex,
+      finish: surfaceFinish,
+      motif,
+      patternDensity,
+      size,
+      customDimensions: activeDimensionsText,
+      productionBrief: effectiveBrief,
+    });
+  }, [
+    selectedCraft,
+    primaryHex,
+    accentHex,
+    surfaceFinish,
+    motif,
+    patternDensity,
+    size,
+    activeDimensionsText,
+    effectiveBrief,
+  ]);
+
+  const isCurrentDesignSaved = useMemo(
+    () =>
+      Boolean(
+        currentConfigKey && savedDesigns.some((d) => d.configKey === currentConfigKey),
+      ),
+    [currentConfigKey, savedDesigns],
+  );
+
+  const executeSaveDesign = (sessionOverride?: UserSession) => {
+    if (!selectedCraft || !liveThreeDConfig || !onSaveDesign) return;
+    onSaveDesign(
+      {
+        configKey: currentConfigKey,
+        title: `Custom ${size} ${selectedCraft.label}`,
+        craftType: selectedCraft.id,
+        craftLabel: selectedCraft.label,
+        category: selectedCraft.category,
+        primaryColor: primaryHex,
+        accentColor: accentHex,
+        finish: surfaceFinish,
+        finishLabel: finishOption.label,
+        motif,
+        motifLabel: motifOption.label,
+        patternDensity,
+        size,
+        customDimensions: activeDimensionsText,
+        productionBrief: effectiveBrief,
+        estimatedPriceINR: dynamicQuoteINR,
+        lampGlowEnabled,
+        artisanId: matchedArtisan?.id,
+      },
+      sessionOverride,
+    );
+  };
+
+  const handleSaveDesignClick = () => {
+    if (!selectedCraft || !liveThreeDConfig) return;
+    if (!currentUser && onRequestAuth) {
+      onRequestAuth('Sign in to save your custom craft design', (session) => {
+        executeSaveDesign(session);
+      });
+      return;
+    }
+    executeSaveDesign();
+  };
+
+  const executeSubmitOrderRequest = async (sessionOverride?: UserSession) => {
     setSubmitError(null);
+    const activeUser = sessionOverride ?? currentUser;
+    const effectiveName = buyerName.trim() || activeUser?.name || '';
+    const effectiveEmail =
+      buyerEmail.trim() ||
+      (activeUser?.emailOrPhone?.includes('@') ? activeUser.emailOrPhone : '');
+
+    if (effectiveName && !buyerName.trim()) setBuyerName(effectiveName);
+    if (effectiveEmail && !buyerEmail.trim()) setBuyerEmail(effectiveEmail);
+
     if (!selectedCraft || !liveThreeDConfig || !matchRevealed || !matchedArtisan) {
       setSubmitError('Please match with an artisan before submitting.');
       return;
     }
-    if (!buyerName.trim() || (commissionMode === 'pay_now' && !shippingAddress.trim())) {
-      setSubmitError('Please enter your Name and Delivery Address to submit this request.');
+    if (!effectiveName) {
+      setSubmitError('Please enter your Name to submit this request.');
       return;
     }
+    if (commissionMode === 'pay_now' && !shippingAddress.trim()) {
+      setSubmitError('Signed in! Enter your delivery street address to finish commissioning.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const result = await onSubmitCustomOrder({
-        buyerName,
-        buyerEmail,
+        buyerName: effectiveName,
+        buyerEmail: effectiveEmail,
         buyerPhone,
         shippingAddress,
         city,
@@ -1167,6 +1321,17 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
     }
   };
 
+  const handleSubmitOrderRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser && onRequestAuth) {
+      onRequestAuth('Sign in to submit your custom brief to an artisan', (session) => {
+        void executeSubmitOrderRequest(session);
+      });
+      return;
+    }
+    await executeSubmitOrderRequest();
+  };
+
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
       {/* Studio Header */}
@@ -1191,14 +1356,40 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
         </div>
 
         {selectedCraft && (
-          <button
-            type="button"
-            onClick={handleResetStudio}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-3.5 py-2 text-xs font-semibold text-[#6C5E52] transition-colors hover:bg-[#E9DDC8] hover:text-[#3E342B]"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Reset Studio</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {onSaveDesign && (
+              <button
+                type="button"
+                onClick={handleSaveDesignClick}
+                aria-pressed={isCurrentDesignSaved}
+                title={
+                  isCurrentDesignSaved
+                    ? 'Click to remove from Saved Designs'
+                    : 'Save this design'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                  isCurrentDesignSaved
+                    ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white hover:bg-[#4B4930]'
+                    : 'border-[#8B5E3C]/40 bg-white text-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white'
+                }`}
+              >
+                {isCurrentDesignSaved ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Bookmark className="h-3.5 w-3.5" />
+                )}
+                <span>{isCurrentDesignSaved ? 'Design Saved ✓' : 'Save Design'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleResetStudio}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-3.5 py-2 text-xs font-semibold text-[#6C5E52] transition-colors hover:bg-[#E9DDC8] hover:text-[#3E342B]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Reset Studio</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -1654,14 +1845,40 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                       Pair your 3D design with a verified artisan studio to reveal crafting timeline and transparent ₹ pricing.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleMatchWithArtisan}
-                    className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
-                  >
-                    <UserCheck className="h-4 w-4" />
-                    <span>Match with an Artisan</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    {onSaveDesign && (
+                      <button
+                        type="button"
+                        onClick={handleSaveDesignClick}
+                        aria-pressed={isCurrentDesignSaved}
+                        title={
+                          isCurrentDesignSaved
+                            ? 'Click to remove from Saved Designs'
+                            : 'Save this design'
+                        }
+                        className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
+                          isCurrentDesignSaved
+                            ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white hover:bg-[#4B4930]'
+                            : 'border-[#8B5E3C]/50 bg-white text-[#8B5E3C] hover:bg-[#8B5E3C]/10'
+                        }`}
+                      >
+                        {isCurrentDesignSaved ? (
+                          <Check className="h-4 w-4" />
+                        ) : (
+                          <Bookmark className="h-4 w-4" />
+                        )}
+                        <span>{isCurrentDesignSaved ? 'Design Saved!!' : 'Save Design'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleMatchWithArtisan}
+                      className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
+                    >
+                      <UserCheck className="h-4 w-4" />
+                      <span>Match with an Artisan</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -1923,20 +2140,57 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
 
                       {submitError && <p className="text-xs text-red-700">{submitError}</p>}
 
-                      <button
-                        type="submit"
-                        disabled={submitting}
-                        className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F] disabled:opacity-60"
-                      >
-                        <Palette className="h-4 w-4" />
-                        <span>
-                          {submitting
-                            ? 'Submitting Request...'
-                            : commissionMode === 'pay_now'
-                              ? `Submit Custom Order Request · Pay ₹${dynamicQuoteINR.toLocaleString('en-IN')}`
-                              : 'Submit Custom Order Request'}
-                        </span>
-                      </button>
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                        {onSaveDesign && (
+                          <button
+                            type="button"
+                            onClick={handleSaveDesignClick}
+                            aria-pressed={isCurrentDesignSaved}
+                            title={
+                              isCurrentDesignSaved
+                                ? 'Click to remove from Saved Designs'
+                                : 'Save this design'
+                            }
+                            className={`inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
+                              isCurrentDesignSaved
+                                ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white hover:bg-[#4B4930]'
+                                : 'border-[#8B5E3C]/50 bg-white text-[#8B5E3C] hover:bg-[#8B5E3C]/10'
+                            }`}
+                          >
+                            {isCurrentDesignSaved ? (
+                              <Check className="h-4 w-4" />
+                            ) : (
+                              <Bookmark className="h-4 w-4" />
+                            )}
+                            <span>{isCurrentDesignSaved ? 'Design Saved ✓' : 'Save Design'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          onClick={(e) => {
+                            if (!currentUser && onRequestAuth) {
+                              e.preventDefault();
+                              onRequestAuth(
+                                'Sign in to submit your custom brief to an artisan',
+                                (session) => {
+                                  void executeSubmitOrderRequest(session);
+                                },
+                              );
+                            }
+                          }}
+                          className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F] disabled:opacity-60"
+                        >
+                          <Palette className="h-4 w-4" />
+                          <span>
+                            {submitting
+                              ? 'Submitting Request...'
+                              : commissionMode === 'pay_now'
+                                ? `Submit Custom Order Request · Pay ₹${dynamicQuoteINR.toLocaleString('en-IN')}`
+                                : 'Submit Custom Order Request'}
+                          </span>
+                        </button>
+                      </div>
                     </>
                   )}
                 </form>

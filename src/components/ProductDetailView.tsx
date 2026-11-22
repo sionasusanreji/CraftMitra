@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Box,
   Check,
   CheckCircle2,
@@ -22,26 +23,41 @@ import {
   computeCraftDimensions,
   parseCraftConceptFromPrompt,
 } from '../utils/craftConceptParser';
+import { computeDesignConfigKey } from '../utils/designConfigKey';
 import type {
   Artisan,
   CraftCategory,
   PaymentMethod,
   Product,
+  SavedCustomDesign,
+  StudioCraftId,
+  StudioSizeId,
+  SurfaceFinishType,
   ThreeDConfig,
   ThreeDMaterial,
   ThreeDMotif,
   ThreeDShape,
+  UserSession,
 } from '../types/craftmitra';
 
 interface ProductDetailViewProps {
   product: Product;
   artisan?: Artisan;
   artisans: Artisan[];
+  currentUser?: UserSession | null;
   initialOpenCustomizer?: boolean;
   backLabel?: string;
   onBackToMarketplace: () => void;
   onAddToCart: (product: Product, customNote?: string) => void;
   onViewArtisan: (artisan: Artisan) => void;
+  onRequestAuth?: (
+    prompt: string,
+    onAuthenticated: (session: UserSession) => void,
+  ) => void;
+  onSaveDesign?: (
+    design: Omit<SavedCustomDesign, 'id' | 'savedAt'>,
+    sessionOverride?: UserSession,
+  ) => void;
   onSubmitCustomOrder: (payload: {
     buyerName: string;
     buyerEmail: string;
@@ -67,11 +83,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   product,
   artisan,
   artisans,
+  currentUser = null,
   initialOpenCustomizer = false,
   backLabel = 'Back to Marketplace',
   onBackToMarketplace,
   onAddToCart,
   onViewArtisan,
+  onRequestAuth,
+  onSaveDesign,
   onSubmitCustomOrder,
   onOpenOrderTracking,
 }) => {
@@ -79,6 +98,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const [customizerOpen, setCustomizerOpen] = useState(initialOpenCustomizer);
   const [customNote, setCustomNote] = useState('');
   const [addedFeedback, setAddedFeedback] = useState(false);
+  const [designSavedFeedback, setDesignSavedFeedback] = useState(false);
 
   // AI Customizer Drawer State
   const [aiPrompt, setAiPrompt] = useState(
@@ -129,6 +149,15 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     setCustomizerOpen(initialOpenCustomizer);
   }, [initialOpenCustomizer]);
 
+  useEffect(() => {
+    if (currentUser) {
+      setBuyerName((prev) => prev || currentUser.name);
+      if (currentUser.emailOrPhone.includes('@')) {
+        setBuyerEmail((prev) => prev || currentUser.emailOrPhone);
+      }
+    }
+  }, [currentUser]);
+
   const parsedConcept = useMemo(
     () =>
       parseCraftConceptFromPrompt(aiPrompt, {
@@ -170,7 +199,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const platformINR = Math.max(0, product.priceINR - artisanShareINR - packagingINR);
   const retailEquivalentINR = Math.round(product.priceINR * 2.6);
 
+  const isOwnListing = Boolean(
+    currentUser?.hasSellerAccess &&
+      currentUser.artisanId &&
+      product.artisanId === currentUser.artisanId,
+  );
+
   const handleAdd = () => {
+    if (isOwnListing) return;
     onAddToCart(product, customNote.trim() || undefined);
     setAddedFeedback(true);
     setTimeout(() => setAddedFeedback(false), 1800);
@@ -240,19 +276,111 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     config.widthScale,
   );
 
-  const handleCommissionSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const mapShapeToCraftType = (shape: ThreeDShape): { id: StudioCraftId; label: string } => {
+    if (shape === 'lamp') return { id: 'lamp', label: 'Table Lamp' };
+    if (shape === 'textile') return { id: 'textile', label: 'Woven Rug' };
+    if (shape === 'sculpture') return { id: 'sculpture', label: 'Brass / Wood Sculpture' };
+    if (shape === 'tote') return { id: 'tote', label: 'Artisan Tote Bag' };
+    return { id: 'vase', label: 'Pot / Vase' };
+  };
+
+  const mapMaterialToFinish = (): { id: SurfaceFinishType; label: string } => {
+    if (config.surfaceFinish === 'matte_clay' || config.materialType === 'terracotta') {
+      return { id: 'matte_clay', label: 'Matte Clay' };
+    }
+    if (config.surfaceFinish === 'hammered_brass' || config.materialType === 'brass') {
+      return { id: 'hammered_brass', label: 'Hammered Brass' };
+    }
+    if (config.surfaceFinish === 'polished_rosewood' || config.materialType === 'wood') {
+      return { id: 'polished_rosewood', label: 'Polished Rosewood' };
+    }
+    if (config.surfaceFinish === 'raw_handloom') {
+      return { id: 'raw_handloom', label: 'Raw Handloom Weave' };
+    }
+    return { id: 'glazed_ceramic', label: 'Glazed Ceramic' };
+  };
+
+  const executeSaveDesign = (sessionOverride?: UserSession) => {
+    if (!onSaveDesign) return;
+    const craftMeta = mapShapeToCraftType(config.shape);
+    const finishMeta = mapMaterialToFinish();
+    const resolvedSize: StudioSizeId =
+      config.heightScale < 0.92 ? 'Small' : config.heightScale > 1.12 ? 'Large' : 'Medium';
+    const motifValue = config.patternMotif;
+    const densityValue = config.patternDensity ?? 1.1;
+
+    onSaveDesign(
+      {
+        configKey: computeDesignConfigKey({
+          craftType: craftMeta.id,
+          primaryColor: config.primaryHex,
+          accentColor: config.accentHex,
+          finish: finishMeta.id,
+          motif: motifValue,
+          patternDensity: densityValue,
+          size: resolvedSize,
+          customDimensions: computedDimensions,
+          productionBrief: aiPrompt,
+        }),
+        title: designTitle,
+        craftType: craftMeta.id,
+        craftLabel: craftMeta.label,
+        category: product.category,
+        primaryColor: config.primaryHex,
+        accentColor: config.accentHex,
+        finish: finishMeta.id,
+        finishLabel: finishMeta.label,
+        motif: motifValue,
+        motifLabel: motifValue.charAt(0).toUpperCase() + motifValue.slice(1),
+        patternDensity: densityValue,
+        size: resolvedSize,
+        customDimensions: computedDimensions,
+        productionBrief: aiPrompt,
+        estimatedPriceINR: estimatedCustomPrice,
+        lampGlowEnabled: config.lampGlowEnabled,
+        artisanId: product.artisanId,
+      },
+      sessionOverride,
+    );
+    setDesignSavedFeedback(true);
+    setTimeout(() => setDesignSavedFeedback(false), 2400);
+  };
+
+  const handleSaveDesignClick = () => {
+    if (!currentUser && onRequestAuth) {
+      onRequestAuth('Sign in to save your custom craft design', (session) => {
+        executeSaveDesign(session);
+      });
+      return;
+    }
+    executeSaveDesign();
+  };
+
+  const executeCommissionSubmit = async (sessionOverride?: UserSession) => {
     setCustomError(null);
-    if (!buyerName.trim() || (commissionMode === 'pay_now' && !shippingAddress.trim())) {
-      setCustomError('Please enter your Name and Delivery Address to send this custom brief.');
+    const activeUser = sessionOverride ?? currentUser;
+    const effectiveName = buyerName.trim() || activeUser?.name || '';
+    const effectiveEmail =
+      buyerEmail.trim() ||
+      (activeUser?.emailOrPhone?.includes('@') ? activeUser.emailOrPhone : '');
+
+    if (effectiveName && !buyerName.trim()) setBuyerName(effectiveName);
+    if (effectiveEmail && !buyerEmail.trim()) setBuyerEmail(effectiveEmail);
+
+    if (!effectiveName) {
+      setCustomError('Please enter your Name to send this custom brief.');
+      return;
+    }
+    if (commissionMode === 'pay_now' && !shippingAddress.trim()) {
+      setCustomError('Signed in! Enter your delivery street address below to finish commissioning.');
       return;
     }
     setSubmittingCustom(true);
     try {
       const targetArtisanId = artisan?.id || artisans[0]?.id || product.artisanId;
       const result = await onSubmitCustomOrder({
-        buyerName,
-        buyerEmail,
+        buyerName: effectiveName,
+        buyerEmail: effectiveEmail,
         buyerPhone,
         shippingAddress,
         city,
@@ -278,6 +406,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     } finally {
       setSubmittingCustom(false);
     }
+  };
+
+  const handleCommissionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser && onRequestAuth) {
+      onRequestAuth('Sign in to submit your custom brief to an artisan', (session) => {
+        void executeCommissionSubmit(session);
+      });
+      return;
+    }
+    await executeCommissionSubmit();
   };
 
   return (
@@ -479,6 +618,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   <span className="text-[#5E5C3E]">Upcycled</span>
                 </>
               )}
+              {isOwnListing && (
+                <span className="ml-auto rounded-full border border-[#8B5E3C]/35 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
+                  Your Listing
+                </span>
+              )}
             </div>
 
             <h1 className="mt-2 font-display text-3xl font-semibold leading-tight text-[#3E342B]">
@@ -599,10 +743,22 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             <div className="mt-6 space-y-3">
               <button
                 type="button"
+                disabled={isOwnListing}
                 onClick={handleAdd}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
+                title={
+                  isOwnListing
+                    ? 'You cannot add your own studio listing to cart'
+                    : undefined
+                }
+                className={`flex w-full items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-semibold transition-colors ${
+                  isOwnListing
+                    ? 'cursor-not-allowed border border-[#DFD3BF] bg-[#E9DDC8] text-[#6C5E52] opacity-75'
+                    : 'bg-[#8B5E3C] text-white hover:bg-[#744C2F]'
+                }`}
               >
-                {addedFeedback ? (
+                {isOwnListing ? (
+                  <span>Your Listing — Add to Cart Disabled</span>
+                ) : addedFeedback ? (
                   <>
                     <Check className="h-4 w-4" />
                     <span>Added to Shopping Bag</span>
@@ -611,6 +767,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   <span>Add to Bag — ₹{product.priceINR.toLocaleString('en-IN')}</span>
                 )}
               </button>
+              {isOwnListing && (
+                <p className="text-center text-xs text-[#6C5E52]">
+                  You are signed in as this studio&apos;s artisan. You can still order pieces from other workshops.
+                </p>
+              )}
 
               <button
                 type="button"
@@ -643,14 +804,34 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   AI Customizer & Live 3D Preview
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={() => setCustomizerOpen(false)}
-                aria-label="Close AI Customizer"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {onSaveDesign && (
+                  <button
+                    type="button"
+                    onClick={handleSaveDesignClick}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                      designSavedFeedback
+                        ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white'
+                        : 'border-[#8B5E3C]/40 bg-white text-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white'
+                    }`}
+                  >
+                    {designSavedFeedback ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Bookmark className="h-3.5 w-3.5" />
+                    )}
+                    <span>{designSavedFeedback ? 'Saved' : 'Save Design'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCustomizerOpen(false)}
+                  aria-label="Close AI Customizer"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 space-y-6 overflow-y-auto p-6">
@@ -1077,6 +1258,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                     <button
                       type="submit"
                       disabled={submittingCustom}
+                      onClick={(e) => {
+                        if (!currentUser && onRequestAuth) {
+                          e.preventDefault();
+                          onRequestAuth(
+                            'Sign in to submit your custom brief to an artisan',
+                            (session) => {
+                              void executeCommissionSubmit(session);
+                            },
+                          );
+                        }
+                      }}
                       className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-4 py-3 text-sm font-semibold text-white hover:bg-[#744C2F] disabled:opacity-60"
                     >
                       <Palette className="h-4 w-4" />

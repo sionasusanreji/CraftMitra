@@ -256,6 +256,9 @@ async function startServer() {
       city: payload.city?.trim() || 'Jaipur',
       pincode: payload.pincode?.trim() || '302001',
       paymentMethod: payload.paymentMethod || 'UPI',
+      ...(payload.paymentDetail?.trim()
+        ? { paymentDetail: payload.paymentDetail.trim() }
+        : {}),
       paymentStatus: isCod ? 'COD Pending' : 'Paid',
       status: isCod ? 'Placed' : 'Paid',
       items: payload.items,

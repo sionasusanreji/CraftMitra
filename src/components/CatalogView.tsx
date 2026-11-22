@@ -2,12 +2,16 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
+  Heart,
   Recycle,
   Search,
+  ShoppingBag,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { CraftArtwork } from './CraftArtwork';
 import { parsePriceINR } from '../utils/geolocation';
+import { evaluateNaturalCraftSearch } from '../utils/naturalCraftSearch';
 import type { AISearchResponse, Artisan, CraftCategory, Product } from '../types/craftmitra';
 
 export type CatalogCategoryFilter = 'All' | CraftCategory;
@@ -29,10 +33,16 @@ interface CatalogViewProps {
   initialVisibleCount?: number;
   onVisibleCountChange?: (count: number) => void;
   aiSearchResult?: AISearchResponse | null;
+  onApplySearchQuery?: (query: string) => void;
+  onCustomizeInStudio?: (query: string) => void;
   onClearAiSearch?: () => void;
   onBackToHome: () => void;
   onSelectProduct: (product: Product) => void;
   onSelectArtisan: (artisan: Artisan) => void;
+  wishlistIds?: string[];
+  onToggleWishlist?: (product: Product) => void;
+  loggedInArtisanId?: string;
+  onAddToCart?: (product: Product) => void;
 }
 
 const CATEGORY_PILLS: Array<{ id: CatalogCategoryFilter; label: string }> = [
@@ -57,10 +67,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   initialVisibleCount = PAGE_SIZE,
   onVisibleCountChange,
   aiSearchResult,
+  onApplySearchQuery,
+  onCustomizeInStudio,
   onClearAiSearch,
   onBackToHome,
   onSelectProduct,
   onSelectArtisan,
+  wishlistIds = [],
+  onToggleWishlist,
+  loggedInArtisanId,
+  onAddToCart,
 }) => {
   const [categoryFilter, setCategoryFilter] =
     useState<CatalogCategoryFilter>(initialCategory);
@@ -72,12 +88,28 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   useEffect(() => {
     setSearchTerm(initialSearchQuery);
+    if (initialSearchQuery.trim()) {
+      setCategoryFilter('All');
+      setOnlyUpcycled(false);
+      setOnlyCustomizable(false);
+    }
   }, [initialSearchQuery]);
 
   const updateVisibleCount = (next: number) => {
     setVisibleCount(next);
     onVisibleCountChange?.(next);
   };
+
+  const searchEvaluation = useMemo(
+    () => evaluateNaturalCraftSearch(searchTerm, products, artisans),
+    [searchTerm, products, artisans],
+  );
+
+  const isNaturalSearchActive = Boolean(searchTerm.trim());
+  const isImageAiSearchActive = Boolean(
+    aiSearchResult && aiSearchResult.matchedProductIds.length > 0,
+  );
+  const isAnySearchActive = isNaturalSearchActive || isImageAiSearchActive;
 
   const filteredAndSortedProducts = useMemo(() => {
     let list = [...products];
@@ -89,21 +121,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       list = list
         .filter((p) => orderMap.has(p.id))
         .sort((a, b) => (orderMap.get(a.id) ?? 99) - (orderMap.get(b.id) ?? 99));
-    }
-
-    const q = searchTerm.trim().toLowerCase();
-    if (q) {
-      list = list.filter((p) => {
-        const maker = artisans.find((a) => a.id === p.artisanId);
-        return (
-          p.title.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q) ||
-          p.craftDna.origin.toLowerCase().includes(q) ||
-          p.craftDna.materials.some((m) => m.toLowerCase().includes(q)) ||
-          (maker?.name.toLowerCase().includes(q) ?? false)
-        );
-      });
+    } else if (searchTerm.trim()) {
+      list = searchEvaluation.isZeroMatchFallback
+        ? [...searchEvaluation.fallbackMatches]
+        : [...searchEvaluation.exactMatches];
     }
 
     if (categoryFilter !== 'All') {
@@ -137,11 +158,11 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     return list;
   }, [
     products,
-    artisans,
     categoryFilter,
     onlyUpcycled,
     onlyCustomizable,
     searchTerm,
+    searchEvaluation,
     sortBy,
     aiSearchResult,
   ]);
@@ -194,12 +215,34 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => {
-                setSearchTerm(e.target.value);
+                const val = e.target.value;
+                setSearchTerm(val);
+                if (!val.trim()) onClearAiSearch?.();
                 updateVisibleCount(PAGE_SIZE);
               }}
-              placeholder="Filter crafts by title, material, or artisan..."
-              className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-3 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  onApplySearchQuery?.(searchTerm);
+                }
+              }}
+              placeholder="Natural search: 'brass under 5000', 'cobalt pottery', 'upcycled bag'..."
+              className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-8 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
             />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  onClearAiSearch?.();
+                  updateVisibleCount(PAGE_SIZE);
+                }}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#8A7B6D] hover:text-[#3E342B]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -285,26 +328,85 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         </div>
       </div>
 
-      {/* Active AI Search Context Notice */}
-      {aiSearchResult && (
-        <div className="rounded-xl border border-[#8B5E3C]/30 bg-white p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-[#8B5E3C]">
-              AI Craft Match · {aiSearchResult.detectedMotifs.join(' · ')}
+      {/* Active AI Search Context Summary Bar */}
+      {isAnySearchActive && (
+        <div className="rounded-xl border border-[#8B5E3C]/35 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B5E3C]">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>
+                  AI Search:{' '}
+                  <span className="text-[#3E342B]">
+                    &ldquo;{searchTerm.trim() || 'Visual Craft Match'}&rdquo;
+                  </span>
+                </span>
+              </span>
+              <span className="rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#3E342B]">
+                {searchEvaluation.isZeroMatchFallback && !isImageAiSearchActive
+                  ? `0 exact matches · showing ${filteredAndSortedProducts.length} closest`
+                  : `${filteredAndSortedProducts.length} ${
+                      filteredAndSortedProducts.length === 1 ? 'result' : 'results'
+                    }`}
+              </span>
+              {!isImageAiSearchActive &&
+                searchEvaluation.parsed.criteriaLabels.map((lbl) => (
+                  <span
+                    key={lbl}
+                    className="rounded-md bg-[#E9DDC8]/70 px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]"
+                  >
+                    {lbl}
+                  </span>
+                ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                onClearAiSearch?.();
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1.5 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:text-[#8B5E3C]"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Clear</span>
+            </button>
+          </div>
+          {isImageAiSearchActive && aiSearchResult && (
+            <p className="mt-2 text-xs text-[#6C5E52]">
+              {aiSearchResult.explanation}
+              {aiSearchResult.detectedMotifs.length > 0
+                ? ` · Motifs: ${aiSearchResult.detectedMotifs.join(', ')}`
+                : ''}
             </p>
-            {onClearAiSearch && (
+          )}
+        </div>
+      )}
+
+      {/* Zero-Match Fallback Banner + 3D Studio Handoff */}
+      {isNaturalSearchActive &&
+        !isImageAiSearchActive &&
+        searchEvaluation.isZeroMatchFallback && (
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#A3A17A]/60 bg-[#FAF6EE] p-4">
+            <div>
+              <p className="font-display text-base font-semibold text-[#3E342B]">
+                No exact crafts matched all criteria in &ldquo;{searchTerm.trim()}&rdquo;
+              </p>
+              <p className="mt-0.5 text-xs text-[#6C5E52]">
+                Showing the closest related handcrafted pieces below—or customize this exact idea in our 3D Studio.
+              </p>
+            </div>
+            {onCustomizeInStudio && (
               <button
                 type="button"
-                onClick={onClearAiSearch}
-                className="text-xs font-semibold text-[#6C5E52] underline"
+                onClick={() => onCustomizeInStudio(searchTerm)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
               >
-                Clear AI Filter
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Customize in 3D Studio →</span>
               </button>
             )}
           </div>
-          <p className="mt-1 text-sm text-[#3E342B]">{aiSearchResult.explanation}</p>
-        </div>
-      )}
+        )}
 
       {/* Catalog Grid */}
       {visibleProducts.length === 0 ? (
@@ -315,13 +417,24 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           <p className="mt-1 text-sm text-[#6C5E52]">
             Try clearing a category, upcycled, or customizable pill to view the full collection.
           </p>
-          <button
-            type="button"
-            onClick={resetAllFilters}
-            className="mt-4 rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#744C2F]"
-          >
-            Reset Catalog Filters
-          </button>
+          <div className="mt-4 flex flex-wrap justify-center gap-3">
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#744C2F]"
+            >
+              Reset Catalog Filters
+            </button>
+            {searchTerm.trim() && onCustomizeInStudio && (
+              <button
+                type="button"
+                onClick={() => onCustomizeInStudio(searchTerm)}
+                className="rounded-lg border border-[#8B5E3C] bg-[#F7F2E8] px-5 py-2.5 text-xs font-semibold text-[#8B5E3C] hover:bg-[#E9DDC8]"
+              >
+                Customize in 3D Studio →
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <>
@@ -332,6 +445,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 product.isTrashToArt || product.category === 'Trash into Art',
               );
 
+              const isWishlisted = wishlistIds.includes(product.id);
+              const isOwnListing = Boolean(
+                loggedInArtisanId && product.artisanId === loggedInArtisanId,
+              );
+              const matchBadge = isAnySearchActive
+                ? searchEvaluation.matchTagsByProductId[product.id] ??
+                  (isImageAiSearchActive ? 'Matches: Visual AI' : undefined)
+                : undefined;
               return (
                 <div
                   key={product.id}
@@ -346,11 +467,46 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   }}
                   className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5E3C]"
                 >
-                  <CraftArtwork
-                    artworkKey={product.artworkKey}
-                    title={product.title}
-                    imageDataUrl={product.imageDataUrl}
-                  />
+                  <div className="relative">
+                    <CraftArtwork
+                      artworkKey={product.artworkKey}
+                      title={product.title}
+                      imageDataUrl={product.imageDataUrl}
+                    />
+                    {isOwnListing && (
+                      <span className="absolute top-3 left-3 z-10 rounded-full border border-[#8B5E3C]/35 bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C] shadow-sm backdrop-blur-sm">
+                        Your Listing
+                      </span>
+                    )}
+                    {onToggleWishlist && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleWishlist(product);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.stopPropagation();
+                          }
+                        }}
+                        aria-label={
+                          isWishlisted
+                            ? `Remove ${product.title} from wishlist`
+                            : `Add ${product.title} to wishlist`
+                        }
+                        aria-pressed={isWishlisted}
+                        title={isWishlisted ? 'Remove from Wishlist' : 'Add to Wishlist'}
+                        className={`absolute top-3 right-3 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition-all ${
+                          isWishlisted
+                            ? 'border-[#B83B2B]/40 bg-white/95 text-[#B83B2B] shadow-sm'
+                            : 'border-[#DFD3BF] bg-white/90 text-[#6C5E52] hover:border-[#B83B2B]/40 hover:text-[#B83B2B]'
+                        }`}
+                      >
+                        <Heart className={`h-4 w-4 ${isWishlisted ? 'fill-current' : ''}`} />
+                      </button>
+                    )}
+                  </div>
 
                   <div className="flex flex-1 flex-col justify-between p-5">
                     <div>
@@ -387,24 +543,72 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           <p className="text-xs text-[#6C5E52]">Master Artisan · India</p>
                         )}
                       </div>
+                      {matchBadge && (
+                        <p className="mt-2 inline-flex items-center gap-1 rounded-md border border-[#A3A17A]/50 bg-[#F7F2E8] px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]">
+                          <Sparkles className="h-3 w-3 shrink-0 text-[#8B5E3C]" />
+                          <span>{matchBadge}</span>
+                        </p>
+                      )}
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between gap-2">
-                      <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
-                        ₹{product.priceINR.toLocaleString('en-IN')}
-                      </span>
-                      {(isUpcycled || product.customizable) && (
-                        <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {isUpcycled && (
-                            <span className="rounded-full border border-[#A3A17A]/50 bg-[#A3A17A]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#3E342B]">
-                              Upcycled
+                    <div className="mt-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
+                          ₹{product.priceINR.toLocaleString('en-IN')}
+                        </span>
+                        {(isUpcycled || product.customizable) && (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {isUpcycled && (
+                              <span className="rounded-full border border-[#A3A17A]/50 bg-[#A3A17A]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#3E342B]">
+                                Upcycled
+                              </span>
+                            )}
+                            {product.customizable && (
+                              <span className="rounded-full border border-[#8B5E3C]/25 bg-[#8B5E3C]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
+                                Customizable
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {onAddToCart && (
+                        <div className="flex items-center justify-between gap-2 border-t border-[#E9DDC8] pt-3">
+                          {isOwnListing ? (
+                            <span className="inline-flex items-center rounded-full border border-[#8B5E3C]/30 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
+                              Your Listing
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-[#6C5E52]">
+                              {product.stock > 0 ? `${product.stock} in stock` : 'Made to order'}
                             </span>
                           )}
-                          {product.customizable && (
-                            <span className="rounded-full border border-[#8B5E3C]/25 bg-[#8B5E3C]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
-                              Customizable
-                            </span>
-                          )}
+                          <button
+                            type="button"
+                            disabled={isOwnListing}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddToCart(product);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.stopPropagation();
+                              }
+                            }}
+                            title={
+                              isOwnListing
+                                ? 'You cannot add your own studio listing to cart'
+                                : `Add ${product.title} to cart`
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              isOwnListing
+                                ? 'cursor-not-allowed border border-[#DFD3BF] bg-[#F7F2E8] text-[#8A7B6D] opacity-65'
+                                : 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white'
+                            }`}
+                          >
+                            <ShoppingBag className="h-3.5 w-3.5" />
+                            <span>Add to Cart</span>
+                          </button>
                         </div>
                       )}
                     </div>

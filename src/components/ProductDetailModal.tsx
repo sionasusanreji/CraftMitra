@@ -18,6 +18,7 @@ import type {
   PaymentMethod,
   Product,
   ThreeDConfig,
+  UserSession,
 } from '../types/craftmitra';
 
 export type ProductDetailTab = 'overview' | '3d' | 'custom-ai';
@@ -26,6 +27,7 @@ interface ProductDetailModalProps {
   product: Product;
   artisan?: Artisan;
   artisans: Artisan[];
+  currentUser?: UserSession | null;
   initialTab?: ProductDetailTab;
   onClose: () => void;
   onAddToCart: (product: Product, customNote?: string) => void;
@@ -55,6 +57,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   product,
   artisan,
   artisans,
+  currentUser = null,
   initialTab = 'overview',
   onClose,
   onAddToCart,
@@ -70,7 +73,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     setActiveTab(initialTab);
   }, [initialTab, product.id]);
 
+  const isOwnListing = Boolean(
+    currentUser?.hasSellerAccess &&
+      currentUser.artisanId &&
+      product.artisanId === currentUser.artisanId,
+  );
+
   const handleAdd = () => {
+    if (isOwnListing) return;
     onAddToCart(product, customNote.trim() || undefined);
     setAddedFeedback(true);
     setTimeout(() => setAddedFeedback(false), 1800);
@@ -352,10 +362,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <div className="mt-6 space-y-3">
                   <button
                     type="button"
+                    disabled={isOwnListing}
                     onClick={handleAdd}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
+                    className={`flex w-full items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-semibold transition-colors ${
+                      isOwnListing
+                        ? 'cursor-not-allowed border border-[#DFD3BF] bg-[#E9DDC8] text-[#6C5E52] opacity-75'
+                        : 'bg-[#8B5E3C] text-white hover:bg-[#744C2F]'
+                    }`}
                   >
-                    {addedFeedback ? (
+                    {isOwnListing ? (
+                      <span>Your Listing — Add to Cart Disabled</span>
+                    ) : addedFeedback ? (
                       <>
                         <Check className="h-4 w-4" />
                         <span>Added to Shopping Bag</span>

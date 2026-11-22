@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpDown, Camera, ChevronDown, Loader2, LogIn, LogOut, MapPin, Menu, Package, Recycle, Search, ShoppingBag, Sparkles, Store, User, X } from 'lucide-react';
+import { ArrowUpDown, Camera, CheckCircle2, ChevronDown, Heart, LayoutDashboard, Loader2, LogIn, LogOut, MapPin, Menu, Package, Recycle, Search, ShoppingBag, Sparkles, Store, X } from 'lucide-react';
 import { ArtisanDashboardView } from './components/ArtisanDashboardView';
 import { ArtisanDirectoryView } from './components/ArtisanDirectoryView';
 import { ArtisanProfileView } from './components/ArtisanProfileView';
+import { AuthModal } from './components/AuthModal';
 import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
 import { CatalogView, type CatalogCategoryFilter } from './components/CatalogView';
 import { CraftArtwork } from './components/CraftArtwork';
@@ -12,6 +13,7 @@ import { LoginRegisterView } from './components/LoginRegisterView';
 import { MeetTheMakerSpotlight } from './components/MeetTheMakerSpotlight';
 import { OrderTrackingDrawer } from './components/OrderTrackingDrawer';
 import { ProductDetailView } from './components/ProductDetailView';
+import { SavedDesignsDrawer } from './components/SavedDesignsDrawer';
 import {
   SEED_ARTISANS,
   SEED_CUSTOM_REQUESTS,
@@ -25,10 +27,16 @@ import {
   requestUserLocation,
   type UserLocation,
 } from './utils/geolocation';
+import { computeDesignConfigKey } from './utils/designConfigKey';
+import {
+  buildStudioDesignFromSearchQuery,
+  evaluateNaturalCraftSearch,
+} from './utils/naturalCraftSearch';
 import type {
   ActivePage,
   AISearchResponse,
   Artisan,
+  AuthRole,
   CartItem,
   CraftCategory,
   CustomOrderRequest,
@@ -36,7 +44,9 @@ import type {
   OrderStatus,
   PaymentMethod,
   Product,
+  SavedCustomDesign,
   ThreeDConfig,
+  UserRole,
   UserSession,
 } from './types/craftmitra';
 
@@ -59,6 +69,140 @@ const FILTER_TABS: FilterTab[] = [
   'Customizable',
 ];
 
+const AI_SEARCH_SUGGESTIONS = [
+  'Cobalt pottery',
+  'Brass under ₹5000',
+  'Upcycled under ₹2500',
+  'Madhubani lotus',
+  'Gift under ₹2000',
+];
+
+function getUserStorageScope(session: UserSession): string {
+  return (session.emailOrPhone || session.id || 'user')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@._-]/g, '_');
+}
+
+function getWishlistStorageKey(session: UserSession): string {
+  return `craftmitra_wishlist_${getUserStorageScope(session)}`;
+}
+
+function getSavedDesignsStorageKey(session: UserSession): string {
+  return `craftmitra_saved_designs_${getUserStorageScope(session)}`;
+}
+
+function readUserWishlist(session: UserSession): string[] {
+  try {
+    const raw = window.localStorage.getItem(getWishlistStorageKey(session));
+    return raw ? (JSON.parse(raw) as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUserWishlist(session: UserSession, ids: string[]) {
+  try {
+    window.localStorage.setItem(getWishlistStorageKey(session), JSON.stringify(ids));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function readUserSavedDesigns(session: UserSession): SavedCustomDesign[] {
+  try {
+    const raw = window.localStorage.getItem(getSavedDesignsStorageKey(session));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as SavedCustomDesign[];
+    return parsed.map((d) => ({
+      ...d,
+      configKey: d.configKey || computeDesignConfigKey(d),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function writeUserSavedDesigns(session: UserSession, designs: SavedCustomDesign[]) {
+  try {
+    window.localStorage.setItem(getSavedDesignsStorageKey(session), JSON.stringify(designs));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+const GUEST_CART_STORAGE_KEY = 'craftmitra_cart_guest';
+
+function getCartStorageKey(session: UserSession | null): string {
+  if (!session) return GUEST_CART_STORAGE_KEY;
+  return `craftmitra_cart_${getUserStorageScope(session)}`;
+}
+
+function readCartForUser(session: UserSession | null): CartItem[] {
+  try {
+    const raw = window.localStorage.getItem(getCartStorageKey(session));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CartItem =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            'product' in item &&
+            item.product &&
+            typeof item.product.id === 'string' &&
+            typeof item.quantity === 'number' &&
+            item.quantity > 0,
+        ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeCartForUser(session: UserSession | null, items: CartItem[]) {
+  try {
+    window.localStorage.setItem(getCartStorageKey(session), JSON.stringify(items));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function clearGuestCartStorage() {
+  try {
+    window.localStorage.removeItem(GUEST_CART_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function mergeCartItems(baseItems: CartItem[], incomingItems: CartItem[]): CartItem[] {
+  if (incomingItems.length === 0) return baseItems;
+  const merged = [...baseItems];
+  for (const incoming of incomingItems) {
+    const idx = merged.findIndex((item) => item.product.id === incoming.product.id);
+    if (idx >= 0) {
+      merged[idx] = {
+        ...merged[idx],
+        quantity: merged[idx].quantity + incoming.quantity,
+        customNote: merged[idx].customNote || incoming.customNote,
+      };
+    } else {
+      merged.push(incoming);
+    }
+  }
+  return merged;
+}
+
+function isOwnStudioListing(product: Product, session: UserSession | null): boolean {
+  return Boolean(
+    session?.hasSellerAccess &&
+      session.artisanId &&
+      product.artisanId === session.artisanId,
+  );
+}
+
 export default function App() {
   const [activePage, setActivePage] = useState<ActivePage>('home');
   const [currentUser, setCurrentUser] = useState<UserSession | null>(null);
@@ -75,6 +219,7 @@ export default function App() {
   const [activeFilter, setActiveFilter] = useState<FilterTab>('All');
   const [exploreSortBy, setExploreSortBy] = useState<'featured' | 'price-asc' | 'price-desc'>('featured');
   const [searchQuery, setSearchQuery] = useState('');
+  const [submittedSearchQuery, setSubmittedSearchQuery] = useState('');
   const [searchImage, setSearchImage] = useState<{
     base64: string;
     mimeType: string;
@@ -98,13 +243,34 @@ export default function App() {
     key: number;
   }>({ category: 'All', onlyUpcycled: false, onlyCustomizable: false, key: 0 });
   const scrollMemoryRef = useRef<Partial<Record<ActivePage, number>>>({});
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => readCartForUser(null));
   const [cartOpen, setCartOpen] = useState(false);
+  const [checkoutStepSignal, setCheckoutStepSignal] = useState(0);
   const [trackingOpen, setTrackingOpen] = useState(false);
+  const [savedDesignsOpen, setSavedDesignsOpen] = useState(false);
+  const [savedDesignsInitialTab, setSavedDesignsInitialTab] = useState<'wishlist' | 'designs'>('wishlist');
+  const [wishlistItems, setWishlistItems] = useState<string[]>([]);
+  const [savedDesigns, setSavedDesigns] = useState<SavedCustomDesign[]>([]);
+  const [designToLoadInStudio, setDesignToLoadInStudio] = useState<SavedCustomDesign | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [upgradeToArtisan, setUpgradeToArtisan] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Auth Modal & Smart Gating State
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState<'login' | 'register'>('login');
+  const [authModalRole, setAuthModalRole] = useState<UserRole>('buyer');
+  const [authGatePrompt, setAuthGatePrompt] = useState<string | null>(null);
+  const pendingAuthActionRef = useRef<((session: UserSession) => void) | null>(null);
+
+  const authRole: AuthRole = !currentUser
+    ? 'guest'
+    : currentUser.hasSellerAccess
+      ? 'artisan'
+      : 'buyer';
 
   // Shared Location State (GPS + Manual City Fallback — never auto-triggers browser GPS on mount)
   const [userLocation, setUserLocation] = useState<UserLocation>(DEFAULT_USER_LOCATION);
@@ -139,8 +305,20 @@ export default function App() {
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  };
 
   useEffect(() => {
     const fetchState = async () => {
@@ -271,35 +449,47 @@ export default function App() {
 
   const totalBagCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
-  // Cart Actions
-  const handleAddToCart = (product: Product, customNote?: string) => {
+  // Cart Actions (isolated per logged-in account or guest)
+  const handleAddToCart = (product: Product, customNote?: string): boolean => {
+    if (isOwnStudioListing(product, currentUser)) {
+      showToast('Your Listing — cannot order from your own studio');
+      return false;
+    }
     setCart((prev) => {
       const existing = prev.find((i) => i.product.id === product.id);
-      if (existing) {
-        return prev.map((i) =>
-          i.product.id === product.id
-            ? { ...i, quantity: i.quantity + 1, customNote: customNote || i.customNote }
-            : i,
-        );
-      }
-      return [...prev, { product, quantity: 1, customNote }];
+      const next = existing
+        ? prev.map((i) =>
+            i.product.id === product.id
+              ? { ...i, quantity: i.quantity + 1, customNote: customNote || i.customNote }
+              : i,
+          )
+        : [...prev, { product, quantity: 1, customNote }];
+      writeCartForUser(currentUser, next);
+      return next;
     });
+    return true;
   };
 
   const handleUpdateCartQty = (productId: string, delta: number) => {
-    setCart((prev) =>
-      prev
+    setCart((prev) => {
+      const next = prev
         .map((item) =>
           item.product.id === productId
             ? { ...item, quantity: item.quantity + delta }
             : item,
         )
-        .filter((item) => item.quantity > 0),
-    );
+        .filter((item) => item.quantity > 0);
+      writeCartForUser(currentUser, next);
+      return next;
+    });
   };
 
   const handleRemoveCartItem = (productId: string) => {
-    setCart((prev) => prev.filter((item) => item.product.id !== productId));
+    setCart((prev) => {
+      const next = prev.filter((item) => item.product.id !== productId);
+      writeCartForUser(currentUser, next);
+      return next;
+    });
   };
 
   // AI Search Actions
@@ -321,42 +511,107 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const handleAISearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim() && !searchImage) {
+  const scrollToExploreSection = () => {
+    setMobileMenuOpen(false);
+    setProfileMenuOpen(false);
+    if (activePage !== 'home') {
+      setActivePage('home');
+      setTimeout(() => {
+        document.getElementById('marketplace')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      }, 75);
+    } else {
+      requestAnimationFrame(() => {
+        document.getElementById('marketplace')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      });
+    }
+  };
+
+  const clearActiveSearch = () => {
+    setSearchQuery('');
+    setSubmittedSearchQuery('');
+    setSearchImage(null);
+    setAiSearchResult(null);
+    setAiSearchError(null);
+  };
+
+  const openStudioWithSearchSeed = (queryText: string) => {
+    saveCurrentScroll();
+    setDesignToLoadInStudio(buildStudioDesignFromSearchQuery(queryText));
+    navigateTo('custom-studio');
+  };
+
+  const executeCraftSearch = async (rawTerm: string) => {
+    const trimmed = rawTerm.trim();
+    setSearchQuery(rawTerm);
+    setAiSearchError(null);
+
+    if (!trimmed && !searchImage) {
+      setSubmittedSearchQuery('');
       setAiSearchResult(null);
-      if (activePage !== 'catalog') jumpToSection('marketplace');
+      if (activePage !== 'catalog') scrollToExploreSection();
       return;
     }
+
+    setSubmittedSearchQuery(trimmed);
+    setActiveFilter('All');
+    if (activePage !== 'catalog') {
+      scrollToExploreSection();
+    }
+
+    if (!searchImage) {
+      setAiSearchResult(null);
+      return;
+    }
+
     setAiSearching(true);
-    setAiSearchError(null);
     try {
       const res = await fetch('/api/ai/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          query: searchQuery,
-          imageBase64: searchImage?.base64,
-          imageMimeType: searchImage?.mimeType,
+          query: trimmed,
+          imageBase64: searchImage.base64,
+          imageMimeType: searchImage.mimeType,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'AI search unavailable; showing keyword matches.');
+        throw new Error(data.error || 'Visual match unavailable; showing text matches.');
       }
       setAiSearchResult(data as AISearchResponse);
-      setActiveFilter('All');
-      if (activePage !== 'catalog') jumpToSection('marketplace');
-    } catch (err) {
-      setAiSearchError(
-        err instanceof Error ? err.message : 'Showing local keyword matches.',
-      );
-      setActiveFilter('All');
-      if (activePage !== 'catalog') jumpToSection('marketplace');
+    } catch {
+      setAiSearchResult(null);
+      if (!trimmed) {
+        setAiSearchError(
+          'Visual photo matching requires an AI key; add a craft keyword above to search instantly.',
+        );
+      }
     } finally {
       setAiSearching(false);
     }
   };
+
+  const handleAISearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeCraftSearch(searchQuery);
+  };
+
+  const searchEvaluation = useMemo(
+    () => evaluateNaturalCraftSearch(submittedSearchQuery, products, artisans),
+    [submittedSearchQuery, products, artisans],
+  );
+
+  const isNaturalSearchActive = Boolean(submittedSearchQuery.trim());
+  const isImageAiSearchActive = Boolean(
+    aiSearchResult && aiSearchResult.matchedProductIds.length > 0,
+  );
+  const isAnySearchActive = isNaturalSearchActive || isImageAiSearchActive;
 
   // Filtered Products
   const filteredProducts = useMemo(() => {
@@ -368,20 +623,10 @@ export default function App() {
       list = products
         .filter((p) => orderMap.has(p.id))
         .sort((a, b) => (orderMap.get(a.id) ?? 99) - (orderMap.get(b.id) ?? 99));
-    } else if (searchQuery.trim() && !aiSearchResult) {
-      const q = searchQuery.toLowerCase();
-      list = list.filter((p) => {
-        const maker = artisans.find((a) => a.id === p.artisanId);
-        return (
-          p.title.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q) ||
-          p.craftDna.origin.toLowerCase().includes(q) ||
-          p.craftDna.materials.some((m) => m.toLowerCase().includes(q)) ||
-          (maker?.name.toLowerCase().includes(q) ?? false) ||
-          (maker?.city.toLowerCase().includes(q) ?? false)
-        );
-      });
+    } else if (submittedSearchQuery.trim()) {
+      list = searchEvaluation.isZeroMatchFallback
+        ? searchEvaluation.fallbackMatches
+        : searchEvaluation.exactMatches;
     }
 
     if (activeFilter === 'Paintings') {
@@ -404,10 +649,10 @@ export default function App() {
     return sorted;
   }, [
     products,
-    artisans,
     activeFilter,
     exploreSortBy,
-    searchQuery,
+    submittedSearchQuery,
+    searchEvaluation,
     aiSearchResult,
   ]);
 
@@ -425,6 +670,7 @@ export default function App() {
     city: string;
     pincode: string;
     paymentMethod: PaymentMethod;
+    paymentDetail?: string;
   }): Promise<Order> => {
     const res = await fetch('/api/orders', {
       method: 'POST',
@@ -452,6 +698,11 @@ export default function App() {
       }),
     );
     setCart([]);
+    if (!currentUser) {
+      clearGuestCartStorage();
+    } else {
+      writeCartForUser(currentUser, []);
+    }
     return order;
   };
 
@@ -563,43 +814,265 @@ export default function App() {
     }
   };
 
+  const getInitials = (fullName: string) => {
+    const parts = fullName.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'CM';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  };
+
+  const getFirstName = (fullName: string) => {
+    const first = fullName.trim().split(/\s+/)[0];
+    return first || fullName.trim();
+  };
+
+  const openAuthModal = (options?: {
+    tab?: 'login' | 'register';
+    role?: UserRole;
+    prompt?: string | null;
+    onAuthenticated?: ((session: UserSession) => void) | null;
+  }) => {
+    setAuthModalTab(options?.tab ?? 'login');
+    setAuthModalRole(options?.role ?? 'buyer');
+    setAuthGatePrompt(options?.prompt ?? null);
+    pendingAuthActionRef.current = options?.onAuthenticated ?? null;
+    setProfileMenuOpen(false);
+    setMobileMenuOpen(false);
+    setAuthModalOpen(true);
+  };
+
+  const requireAuth = (
+    prompt: string,
+    onAuthenticated: (session: UserSession) => void,
+    options?: { requireArtisan?: boolean },
+  ) => {
+    if (options?.requireArtisan) {
+      if (currentUser?.hasSellerAccess) {
+        onAuthenticated(currentUser);
+        return;
+      }
+      openAuthModal({
+        tab: 'login',
+        role: 'artisan',
+        prompt,
+        onAuthenticated: (session) => {
+          if (session.hasSellerAccess) {
+            onAuthenticated(session);
+          }
+        },
+      });
+      return;
+    }
+
+    if (currentUser) {
+      onAuthenticated(currentUser);
+      return;
+    }
+
+    openAuthModal({
+      tab: 'login',
+      role: 'buyer',
+      prompt,
+      onAuthenticated,
+    });
+  };
+
+  const wishlistProducts = useMemo(
+    () =>
+      wishlistItems
+        .map((id) => products.find((p) => p.id === id))
+        .filter((p): p is Product => Boolean(p)),
+    [wishlistItems, products],
+  );
+
+  const savedAndWishlistCount = wishlistProducts.length + savedDesigns.length;
+
+  const openSavedAndWishlistDrawer = (preferredTab?: 'wishlist' | 'designs') => {
+    setProfileMenuOpen(false);
+    setMobileMenuOpen(false);
+    if (preferredTab) {
+      setSavedDesignsInitialTab(preferredTab);
+    } else if (wishlistProducts.length === 0 && savedDesigns.length > 0) {
+      setSavedDesignsInitialTab('designs');
+    } else {
+      setSavedDesignsInitialTab('wishlist');
+    }
+    setSavedDesignsOpen(true);
+  };
+
+  const handleToggleWishlist = (product: Product, sessionOverride?: UserSession) => {
+    const activeUser = sessionOverride ?? currentUser;
+    if (!activeUser) {
+      requireAuth('Sign in to save crafts to your wishlist', (session) => {
+        handleToggleWishlist(product, session);
+      });
+      return;
+    }
+
+    const existing = readUserWishlist(activeUser);
+    const alreadySaved = existing.includes(product.id);
+    if (sessionOverride && alreadySaved) {
+      setWishlistItems(existing);
+      showToast('Added to Wishlist');
+      return;
+    }
+
+    const nextIds = alreadySaved
+      ? existing.filter((id) => id !== product.id)
+      : [product.id, ...existing];
+    writeUserWishlist(activeUser, nextIds);
+    setWishlistItems(nextIds);
+    showToast(alreadySaved ? 'Removed from Wishlist' : 'Added to Wishlist');
+  };
+
+  const handleRemoveWishlistItem = (productId: string) => {
+    if (!currentUser) return;
+    const existing = readUserWishlist(currentUser);
+    const nextIds = existing.filter((id) => id !== productId);
+    writeUserWishlist(currentUser, nextIds);
+    setWishlistItems(nextIds);
+    showToast('Removed from Wishlist');
+  };
+
+  const handleMoveWishlistToCart = (product: Product) => {
+    if (!handleAddToCart(product)) return;
+    if (currentUser) {
+      const existing = readUserWishlist(currentUser);
+      const nextIds = existing.filter((id) => id !== product.id);
+      writeUserWishlist(currentUser, nextIds);
+      setWishlistItems(nextIds);
+    }
+    showToast('Moved to Cart');
+  };
+
+  const handleSaveCustomDesign = (
+    design: Omit<SavedCustomDesign, 'id' | 'savedAt'>,
+    sessionOverride?: UserSession,
+  ) => {
+    const activeUser = sessionOverride ?? currentUser;
+    if (!activeUser) {
+      requireAuth('Sign in to save your custom craft design', (session) => {
+        handleSaveCustomDesign(design, session);
+      });
+      return;
+    }
+
+    const existing = readUserSavedDesigns(activeUser);
+    const alreadySaved = existing.some((d) => d.configKey === design.configKey);
+
+    if (alreadySaved && !sessionOverride) {
+      const next = existing.filter((d) => d.configKey !== design.configKey);
+      writeUserSavedDesigns(activeUser, next);
+      setSavedDesigns(next);
+      showToast('Removed from Saved Designs');
+      return;
+    }
+
+    if (alreadySaved && sessionOverride) {
+      setSavedDesigns(existing);
+      showToast('Design Saved!');
+      return;
+    }
+
+    const created: SavedCustomDesign = {
+      ...design,
+      id: `dsn-${Date.now().toString(36)}`,
+      savedAt: new Date().toISOString(),
+    };
+    const next = [created, ...existing.filter((d) => d.configKey !== design.configKey)];
+    writeUserSavedDesigns(activeUser, next);
+    setSavedDesigns(next);
+    showToast('Design Saved!');
+  };
+
+  const handleRemoveSavedDesign = (designId: string) => {
+    if (!currentUser) return;
+    const existing = readUserSavedDesigns(currentUser);
+    const next = existing.filter((d) => d.id !== designId);
+    writeUserSavedDesigns(currentUser, next);
+    setSavedDesigns(next);
+    showToast('Saved design deleted');
+  };
+
+  const handleLoadDesignInStudio = (design: SavedCustomDesign) => {
+    setDesignToLoadInStudio(design);
+    navigateTo('custom-studio');
+  };
+
+  const openArtisanDashboard = () => {
+    requireAuth(
+      'Sign in as an Artisan to open the Artisan Dashboard',
+      () => navigateTo('artisan-dashboard'),
+      { requireArtisan: true },
+    );
+  };
+
+  const activateCartForSession = (
+    prevUser: UserSession | null,
+    nextSession: UserSession,
+  ) => {
+    const rawAccountItems = readCartForUser(nextSession);
+    const accountItems = rawAccountItems.filter(
+      (item) => !isOwnStudioListing(item.product, nextSession),
+    );
+    if (accountItems.length !== rawAccountItems.length) {
+      writeCartForUser(nextSession, accountItems);
+    }
+
+    if (!prevUser) {
+      const guestItems = readCartForUser(null).filter(
+        (item) => !isOwnStudioListing(item.product, nextSession),
+      );
+      clearGuestCartStorage();
+      if (guestItems.length > 0) {
+        const merged = mergeCartItems(accountItems, guestItems);
+        writeCartForUser(nextSession, merged);
+        setCart(merged);
+        return;
+      }
+    }
+    setCart(accountItems);
+  };
+
   // Unified role-based auth handlers
   const handleLoginSuccess = (session: UserSession) => {
+    activateCartForSession(currentUser, session);
     setCurrentUser(session);
+    setWishlistItems(readUserWishlist(session));
+    setSavedDesigns(readUserSavedDesigns(session));
     setUpgradeToArtisan(false);
     setProfileMenuOpen(false);
+    setAuthModalOpen(false);
+    setAuthGatePrompt(null);
+
+    const pendingAction = pendingAuthActionRef.current;
+    pendingAuthActionRef.current = null;
+    if (pendingAction) {
+      pendingAction(session);
+      return;
+    }
+
     if (session.hasSellerAccess && session.activeMode === 'artisan') {
       navigateTo('artisan-dashboard');
-    } else {
+    } else if (activePage === 'login') {
       navigateTo('home');
     }
   };
 
   const handleLogout = () => {
     setCurrentUser(null);
+    setCart([]);
+    clearGuestCartStorage();
+    setCartOpen(false);
+    setWishlistItems([]);
+    setSavedDesigns([]);
+    setSavedDesignsOpen(false);
     setUpgradeToArtisan(false);
     setProfileMenuOpen(false);
+    pendingAuthActionRef.current = null;
     if (activePage === 'artisan-dashboard') {
       navigateTo('home');
     }
-  };
-
-  const handleSwitchAccountMode = () => {
-    if (!currentUser || !currentUser.hasSellerAccess) return;
-    if (activePage === 'artisan-dashboard') {
-      setCurrentUser({ ...currentUser, activeMode: 'buyer' });
-      navigateTo('home');
-    } else {
-      setCurrentUser({ ...currentUser, activeMode: 'artisan' });
-      navigateTo('artisan-dashboard');
-    }
-  };
-
-  const handleStartArtisanUpgrade = () => {
-    setProfileMenuOpen(false);
-    setUpgradeToArtisan(true);
-    setActivePage('login');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Quick Demo Switcher toggle (bottom-right badge)
@@ -611,18 +1084,22 @@ export default function App() {
     setProfileMenuOpen(false);
     setUpgradeToArtisan(false);
     if (isCurrentlyArtisanView) {
-      setCurrentUser({
+      const nextSession: UserSession = {
         id: 'usr-demo-buyer',
-        name: 'Ananya Deshmukh',
-        emailOrPhone: 'ananya.d@example.in',
+        name: 'Ananya Kulkarni',
+        emailOrPhone: 'ananya.k@example.in',
         hasBuyerAccess: true,
         hasSellerAccess: false,
         activeMode: 'buyer',
-      });
+      };
+      activateCartForSession(currentUser, nextSession);
+      setCurrentUser(nextSession);
+      setWishlistItems(readUserWishlist(nextSession));
+      setSavedDesigns(readUserSavedDesigns(nextSession));
       navigateTo('home');
     } else {
       const demoArtisan = artisans[0];
-      setCurrentUser({
+      const nextSession: UserSession = {
         id: 'usr-demo-artisan',
         name: demoArtisan?.name ?? 'Raghavendra Kumawat',
         emailOrPhone: 'atelier@craftmitra.in',
@@ -630,7 +1107,11 @@ export default function App() {
         hasSellerAccess: true,
         activeMode: 'artisan',
         artisanId: demoArtisan?.id,
-      });
+      };
+      activateCartForSession(currentUser, nextSession);
+      setCurrentUser(nextSession);
+      setWishlistItems(readUserWishlist(nextSession));
+      setSavedDesigns(readUserSavedDesigns(nextSession));
       navigateTo('artisan-dashboard');
     }
   };
@@ -660,13 +1141,29 @@ export default function App() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  if (!e.target.value && !searchImage) setAiSearchResult(null);
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  if (!val.trim() && !searchImage) {
+                    setSubmittedSearchQuery('');
+                    setAiSearchResult(null);
+                    setAiSearchError(null);
+                  }
                 }}
-                placeholder="AI search: 'cobalt pottery', 'upcycled bag'..."
+                placeholder="AI search: 'brass under 5000', 'cobalt pottery'..."
                 aria-label="Smart AI craft search"
                 className="w-full bg-transparent text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:outline-none"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={clearActiveSearch}
+                  aria-label="Clear search query"
+                  title="Clear search"
+                  className="inline-flex items-center justify-center rounded p-0.5 text-[#8A7B6D] hover:bg-[#E9DDC8] hover:text-[#3E342B]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
               <label
                 title="Upload craft photo for AI visual match"
                 className="inline-flex cursor-pointer items-center justify-center rounded p-1 text-[#6C5E52] hover:bg-[#E9DDC8] hover:text-[#8B5E3C]"
@@ -747,149 +1244,181 @@ export default function App() {
               <span className="font-mono tabular-nums">Cart ({totalBagCount})</span>
             </button>
 
-            {/* Login / Register OR Contextual Unified User Profile Menu */}
-            {currentUser ? (
-              <div className="flex items-center gap-2">
-                {/* Contextual Mode Switcher ONLY for Artisan accounts */}
-                {currentUser.hasSellerAccess && (
-                  <button
-                    type="button"
-                    onClick={handleSwitchAccountMode}
-                    className={`hidden items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold transition-colors sm:inline-flex ${
-                      activePage === 'artisan-dashboard'
-                        ? 'border border-[#DFD3BF] bg-white text-[#3E342B] hover:bg-[#E9DDC8]'
-                        : 'bg-[#8B5E3C] text-white hover:opacity-90'
-                    }`}
-                  >
-                    {activePage === 'artisan-dashboard' ? (
-                      <>
-                        <ShoppingBag className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                        <span>Switch to Buying</span>
-                      </>
-                    ) : (
-                      <>
-                        <Store className="h-3.5 w-3.5" />
-                        <span>Switch to Seller Studio</span>
-                      </>
-                    )}
-                  </button>
-                )}
-
-                {/* Unified Profile Dropdown */}
-                <div className="relative" ref={profileMenuRef}>
-                  <button
-                    type="button"
-                    onClick={() => setProfileMenuOpen((v) => !v)}
-                    aria-expanded={profileMenuOpen}
-                    aria-haspopup="menu"
-                    className="inline-flex items-center gap-2 rounded-lg border border-[#DFD3BF] bg-white px-3 py-1.5 text-xs transition-colors hover:bg-[#E9DDC8]"
-                  >
-                    <User className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                    <div className="hidden text-left leading-tight sm:block">
-                      <p className="max-w-[110px] truncate font-semibold text-[#3E342B]">
-                        {currentUser.name}
-                      </p>
-                      <p className="text-[10px] text-[#5E5C3E]">
-                        {currentUser.hasSellerAccess
-                          ? activePage === 'artisan-dashboard'
-                            ? 'Seller Mode'
-                            : 'Artisan · Buying'
-                          : 'Buyer Account'}
-                      </p>
-                    </div>
-                    <ChevronDown className="h-3.5 w-3.5 text-[#6C5E52]" />
-                  </button>
-
-                  {profileMenuOpen && (
-                    <div
-                      role="menu"
-                      className="absolute right-0 mt-2 w-60 rounded-xl border border-[#DFD3BF] bg-white p-2 shadow-xl"
-                    >
-                      <div className="border-b border-[#E9DDC8] px-3 py-2">
-                        <p className="truncate text-xs font-semibold text-[#3E342B]">
-                          {currentUser.name}
-                        </p>
-                        <p className="truncate text-[11px] text-[#6C5E52]">
-                          {currentUser.emailOrPhone}
-                        </p>
-                        <p className="mt-1 text-[10px] font-semibold text-[#5E5C3E]">
-                          {currentUser.hasSellerAccess
-                            ? 'Unified Buyer + Seller Account'
-                            : 'Buyer Access Active'}
-                        </p>
-                      </div>
-
-                      <div className="mt-1.5 space-y-1">
-                        {currentUser.hasSellerAccess ? (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={handleSwitchAccountMode}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#8B5E3C] hover:bg-[#F7F2E8]"
-                          >
-                            {activePage === 'artisan-dashboard' ? (
-                              <>
-                                <ShoppingBag className="h-3.5 w-3.5" />
-                                <span>Switch to Buying</span>
-                              </>
-                            ) : (
-                              <>
-                                <Store className="h-3.5 w-3.5" />
-                                <span>Switch to Seller Studio</span>
-                              </>
-                            )}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={handleStartArtisanUpgrade}
-                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#8B5E3C] hover:bg-[#F7F2E8]"
-                          >
-                            <Store className="h-3.5 w-3.5" />
-                            <span>Become an Artisan</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setProfileMenuOpen(false);
-                            setTrackingOpen(true);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#3E342B] hover:bg-[#F7F2E8]"
-                        >
-                          <Package className="h-3.5 w-3.5 text-[#5E5C3E]" />
-                          <span>Track My Orders ({orders.length})</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={handleLogout}
-                          className="flex w-full items-center gap-2 rounded-lg border-t border-[#E9DDC8] px-3 py-2 text-left text-xs font-medium text-[#6C5E52] hover:bg-[#F7F2E8] hover:text-[#3E342B]"
-                        >
-                          <LogOut className="h-3.5 w-3.5" />
-                          <span>Sign Out</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : (
+            {/* Dynamic Navbar Profile Pill (Replaces Login / Register when signed in) */}
+            {authRole === 'guest' || !currentUser ? (
               <button
                 type="button"
-                onClick={() => {
-                  setUpgradeToArtisan(false);
-                  navigateTo('login');
-                }}
+                onClick={() => openAuthModal({ tab: 'login', role: 'buyer' })}
                 className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#8B5E3C] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
               >
                 <LogIn className="h-3.5 w-3.5" />
                 <span>Login / Register</span>
               </button>
+            ) : authRole === 'artisan' ? (
+              <div className="relative" ref={profileMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  aria-expanded={profileMenuOpen}
+                  aria-haspopup="menu"
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#8B5E3C] bg-[#8B5E3C] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#744C2F]"
+                >
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/20 text-[11px] font-bold text-white">
+                    {getInitials(currentUser.name)}
+                  </span>
+                  <span>{getInitials(currentUser.name)} • Artisan Studio</span>
+                  <ChevronDown className="h-3.5 w-3.5 text-white/90" />
+                </button>
+
+                {profileMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 rounded-xl border border-[#DFD3BF] bg-white p-2 shadow-xl"
+                  >
+                    <div className="border-b border-[#E9DDC8] px-3 py-2">
+                      <p className="truncate text-xs font-semibold text-[#3E342B]">
+                        {currentUser.name}
+                      </p>
+                      <p className="truncate text-[11px] text-[#6C5E52]">
+                        {currentUser.emailOrPhone}
+                      </p>
+                    </div>
+
+                    <div className="mt-1.5 space-y-1">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          navigateTo('artisan-dashboard');
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#8B5E3C] hover:bg-[#F7F2E8]"
+                      >
+                        <LayoutDashboard className="h-3.5 w-3.5" />
+                        <span>Artisan Dashboard</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          const myStudio =
+                            artisans.find((a) => a.id === currentUser.artisanId) ?? artisans[0];
+                          if (myStudio) openArtisanStorefront(myStudio);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#3E342B] hover:bg-[#F7F2E8]"
+                      >
+                        <Store className="h-3.5 w-3.5 text-[#5E5C3E]" />
+                        <span>My Storefront</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => openSavedAndWishlistDrawer()}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-[#3E342B] hover:bg-[#F7F2E8]"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Heart className="h-3.5 w-3.5 text-[#B83B2B]" />
+                          <span>Saved & Wishlist</span>
+                        </span>
+                        {savedAndWishlistCount > 0 && (
+                          <span className="rounded-full bg-[#E9DDC8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#3E342B]">
+                            {savedAndWishlistCount}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleLogout}
+                        className="flex w-full items-center gap-2 rounded-lg border-t border-[#E9DDC8] px-3 py-2 text-left text-xs font-medium text-[#6C5E52] hover:bg-[#F7F2E8] hover:text-[#3E342B]"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Logout</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="relative" ref={profileMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  aria-expanded={profileMenuOpen}
+                  aria-haspopup="menu"
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#DFD3BF] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:bg-[#E9DDC8]/50"
+                >
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#8B5E3C] text-[11px] font-bold text-white">
+                    {getInitials(currentUser.name)}
+                  </span>
+                  <span>
+                    {getInitials(currentUser.name)} • {getFirstName(currentUser.name)}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-[#6C5E52]" />
+                </button>
+
+                {profileMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 rounded-xl border border-[#DFD3BF] bg-white p-2 shadow-xl"
+                  >
+                    <div className="border-b border-[#E9DDC8] px-3 py-2">
+                      <p className="truncate text-xs font-semibold text-[#3E342B]">
+                        {currentUser.name}
+                      </p>
+                      <p className="truncate text-[11px] text-[#6C5E52]">
+                        {currentUser.emailOrPhone}
+                      </p>
+                    </div>
+
+                    <div className="mt-1.5 space-y-1">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setTrackingOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#3E342B] hover:bg-[#F7F2E8]"
+                      >
+                        <Package className="h-3.5 w-3.5 text-[#5E5C3E]" />
+                        <span>My Orders ({orders.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => openSavedAndWishlistDrawer()}
+                        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-[#3E342B] hover:bg-[#F7F2E8]"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Heart className="h-3.5 w-3.5 text-[#B83B2B]" />
+                          <span>Saved & Wishlist</span>
+                        </span>
+                        {savedAndWishlistCount > 0 && (
+                          <span className="rounded-full bg-[#E9DDC8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#3E342B]">
+                            {savedAndWishlistCount}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleLogout}
+                        className="flex w-full items-center gap-2 rounded-lg border-t border-[#E9DDC8] px-3 py-2 text-left text-xs font-medium text-[#6C5E52] hover:bg-[#F7F2E8] hover:text-[#3E342B]"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Logout</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             <button
@@ -942,10 +1471,28 @@ export default function App() {
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="AI search crafts..."
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  if (!val.trim() && !searchImage) {
+                    setSubmittedSearchQuery('');
+                    setAiSearchResult(null);
+                    setAiSearchError(null);
+                  }
+                }}
+                placeholder="AI search: 'brass under 5000', 'pottery'..."
                 className="w-full bg-transparent text-xs focus:outline-none"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={clearActiveSearch}
+                  aria-label="Clear search query"
+                  className="p-0.5 text-[#8A7B6D] hover:text-[#3E342B]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
               <label className="cursor-pointer p-1 text-[#6C5E52]">
                 <Camera className="h-3.5 w-3.5" />
                 <input
@@ -1003,10 +1550,18 @@ export default function App() {
         <CustomStudioScratchView
           artisans={artisans}
           userLocation={userLocation}
+          currentUser={currentUser}
+          savedDesigns={savedDesigns}
+          designToLoad={designToLoadInStudio}
           isRequestingGps={isRequestingGps}
           geoNotice={geoNotice}
           onRequestGps={handleRequestGps}
           onBackToHome={() => returnWithPreservedScroll('home')}
+          onRequestAuth={(prompt, onAuthenticated) =>
+            openAuthModal({ tab: 'login', role: 'buyer', prompt, onAuthenticated })
+          }
+          onSaveDesign={handleSaveCustomDesign}
+          onDesignLoaded={() => setDesignToLoadInStudio(null)}
           onSubmitCustomOrder={handleSubmitCustomOrder}
           onOpenOrderTracking={() => setTrackingOpen(true)}
         />
@@ -1018,24 +1573,33 @@ export default function App() {
           initialCategory={catalogSeed.category}
           initialOnlyUpcycled={catalogSeed.onlyUpcycled}
           initialOnlyCustomizable={catalogSeed.onlyCustomizable}
-          initialSearchQuery={searchQuery}
+          initialSearchQuery={submittedSearchQuery || searchQuery}
           initialVisibleCount={catalogVisibleCount}
           onVisibleCountChange={setCatalogVisibleCount}
           aiSearchResult={aiSearchResult}
-          onClearAiSearch={() => {
-            setAiSearchResult(null);
-            setSearchQuery('');
-            setSearchImage(null);
-          }}
+          onApplySearchQuery={(q) => void executeCraftSearch(q)}
+          onCustomizeInStudio={openStudioWithSearchSeed}
+          onClearAiSearch={clearActiveSearch}
           onBackToHome={() => returnWithPreservedScroll('home')}
           onSelectProduct={(prod) => openProductDetail(prod, false, 'catalog')}
           onSelectArtisan={openArtisanStorefront}
+          wishlistIds={wishlistItems}
+          onToggleWishlist={(prod) => handleToggleWishlist(prod)}
+          loggedInArtisanId={
+            currentUser?.hasSellerAccess ? currentUser.artisanId : undefined
+          }
+          onAddToCart={(prod) => {
+            if (handleAddToCart(prod)) {
+              showToast('Added to Cart');
+            }
+          }}
         />
       ) : activePage === 'product-detail' && selectedProduct ? (
         <ProductDetailView
           product={selectedProduct}
           artisan={artisans.find((a) => a.id === selectedProduct.artisanId)}
           artisans={artisans}
+          currentUser={currentUser}
           initialOpenCustomizer={openCustomizerOnDetail}
           backLabel={
             productReturnPage === 'catalog'
@@ -1047,6 +1611,10 @@ export default function App() {
           onBackToMarketplace={() => returnWithPreservedScroll(productReturnPage)}
           onAddToCart={handleAddToCart}
           onViewArtisan={openArtisanStorefront}
+          onRequestAuth={(prompt, onAuthenticated) =>
+            openAuthModal({ tab: 'login', role: 'buyer', prompt, onAuthenticated })
+          }
+          onSaveDesign={handleSaveCustomDesign}
           onSubmitCustomOrder={handleSubmitCustomOrder}
           onOpenOrderTracking={() => setTrackingOpen(true)}
         />
@@ -1073,6 +1641,14 @@ export default function App() {
           onBackToHome={() => returnWithPreservedScroll(artisanReturnPage)}
           onViewAllArtisans={() => navigateTo('all-artisans')}
           onSelectProduct={(prod) => openProductDetail(prod, false, 'artisan-profile')}
+          loggedInArtisanId={
+            currentUser?.hasSellerAccess ? currentUser.artisanId : undefined
+          }
+          onAddToCart={(prod) => {
+            if (handleAddToCart(prod)) {
+              showToast('Added to Cart');
+            }
+          }}
         />
       ) : activePage === 'artisan-dashboard' ? (
         currentUser?.hasSellerAccess ? (
@@ -1089,13 +1665,33 @@ export default function App() {
             onViewPublicStorefront={openArtisanStorefront}
           />
         ) : (
-          <LoginRegisterView
-            artisans={artisans}
-            upgradeAccount={currentUser}
-            onLoginSuccess={handleLoginSuccess}
-            onRegisterArtisan={handleRegisterArtisan}
-            onBackToMarket={() => navigateTo('home')}
-          />
+          <div className="mx-auto max-w-xl px-4 py-16 text-center">
+            <div className="rounded-2xl border border-[#DFD3BF] bg-white p-8">
+              <Store className="mx-auto h-8 w-8 text-[#8B5E3C]" />
+              <h2 className="mt-3 font-display text-2xl font-semibold text-[#3E342B]">
+                Artisan Studio Access Required
+              </h2>
+              <p className="mt-2 text-sm text-[#6C5E52]">
+                Sign in with an Artisan account or use the 1-Click Demo Artisan button to manage workshop orders and craft listings.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={openArtisanDashboard}
+                  className="rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#744C2F]"
+                >
+                  Sign In as Artisan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('home')}
+                  className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-5 py-2.5 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8]"
+                >
+                  Return to Marketplace
+                </button>
+              </div>
+            </div>
+          </div>
         )
       ) : (
         /* Buyer Marketplace Homepage (home view) */
@@ -1146,7 +1742,7 @@ export default function App() {
           </section>
 
           {/* 2. Curated Featured Crafts Showcase + Browse All Crafts */}
-          <section id="marketplace" className="mx-auto max-w-7xl px-4 py-12 sm:px-6">
+          <section id="marketplace" className="mx-auto max-w-7xl scroll-mt-20 px-4 py-12 sm:px-6">
             <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#DFD3BF] pb-5">
               <div>
                 <p className="text-xs font-semibold text-[#5E5C3E]">Curated Direct Catalog</p>
@@ -1166,8 +1762,34 @@ export default function App() {
               </button>
             </div>
 
+            {/* Quick-Suggestion AI Search Chips */}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5E5C3E]">
+                <Sparkles className="h-3 w-3 text-[#8B5E3C]" />
+                <span>Try AI Search:</span>
+              </span>
+              {AI_SEARCH_SUGGESTIONS.map((chip) => {
+                const isSelected =
+                  submittedSearchQuery.trim().toLowerCase() === chip.toLowerCase();
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => void executeCraftSearch(chip)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                      isSelected
+                        ? 'border-[#8B5E3C] bg-[#8B5E3C] text-white'
+                        : 'border-[#DFD3BF] bg-white text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#F7F2E8]'
+                    }`}
+                  >
+                    {chip}
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Category Filter Bar + Featured / Price Sort */}
-            <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[#E9DDC8] p-1.5">
                 {FILTER_TABS.map((tab) => (
                   <button
@@ -1206,27 +1828,81 @@ export default function App() {
               </div>
             </div>
 
-            {aiSearchResult && (
-              <div className="mt-5 rounded-xl border border-[#8B5E3C]/30 bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-[#8B5E3C]">
-                    AI Craft Match · {aiSearchResult.detectedMotifs.join(' · ')}
-                  </p>
+            {/* Active AI Search Summary Bar */}
+            {isAnySearchActive && (
+              <div className="mt-5 rounded-xl border border-[#8B5E3C]/35 bg-white p-4 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B5E3C]">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>
+                        AI Search:{' '}
+                        <span className="text-[#3E342B]">
+                          &ldquo;{submittedSearchQuery || 'Visual Craft Match'}&rdquo;
+                        </span>
+                      </span>
+                    </span>
+                    <span className="rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#3E342B]">
+                      {searchEvaluation.isZeroMatchFallback && !isImageAiSearchActive
+                        ? `0 exact matches · showing ${filteredProducts.length} closest`
+                        : `${filteredProducts.length} ${
+                            filteredProducts.length === 1 ? 'result' : 'results'
+                          }`}
+                    </span>
+                    {!isImageAiSearchActive &&
+                      searchEvaluation.parsed.criteriaLabels.map((lbl) => (
+                        <span
+                          key={lbl}
+                          className="rounded-md bg-[#E9DDC8]/70 px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]"
+                        >
+                          {lbl}
+                        </span>
+                      ))}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setAiSearchResult(null);
-                      setSearchQuery('');
-                      setSearchImage(null);
-                    }}
-                    className="text-xs font-semibold text-[#6C5E52] underline"
+                    onClick={clearActiveSearch}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1.5 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:text-[#8B5E3C]"
                   >
-                    Clear AI Filter
+                    <X className="h-3.5 w-3.5" />
+                    <span>Clear</span>
                   </button>
                 </div>
-                <p className="mt-1 text-sm text-[#3E342B]">{aiSearchResult.explanation}</p>
+
+                {isImageAiSearchActive && aiSearchResult && (
+                  <p className="mt-2 text-xs text-[#6C5E52]">
+                    {aiSearchResult.explanation}
+                    {aiSearchResult.detectedMotifs.length > 0
+                      ? ` · Motifs: ${aiSearchResult.detectedMotifs.join(', ')}`
+                      : ''}
+                  </p>
+                )}
               </div>
             )}
+
+            {/* Zero-Match Fallback Banner + 3D Studio Handoff */}
+            {isNaturalSearchActive &&
+              !isImageAiSearchActive &&
+              searchEvaluation.isZeroMatchFallback && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#A3A17A]/60 bg-[#FAF6EE] p-4">
+                  <div>
+                    <p className="font-display text-base font-semibold text-[#3E342B]">
+                      No exact crafts matched all criteria in &ldquo;{submittedSearchQuery}&rdquo;
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#6C5E52]">
+                      We found the closest related handcrafted pieces below—or co-design this exact concept in our interactive 3D Studio.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openStudioWithSearchSeed(submittedSearchQuery)}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Customize in 3D Studio →</span>
+                  </button>
+                </div>
+              )}
 
             {/* Minimal Product Grid */}
             {loadingState ? (
@@ -1241,20 +1917,29 @@ export default function App() {
             ) : filteredProducts.length === 0 ? (
               <div className="mt-8 rounded-xl border border-[#DFD3BF] bg-white p-10 text-center">
                 <p className="font-display text-lg font-semibold text-[#3E342B]">
-                  No crafts match your current filter or search.
+                  No crafts match this category tab for your current search.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveFilter('All');
-                    setSearchQuery('');
-                    setSearchImage(null);
-                    setAiSearchResult(null);
-                  }}
-                  className="mt-3 rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white"
-                >
-                  Show All Handicrafts
-                </button>
+                <div className="mt-4 flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveFilter('All');
+                      clearActiveSearch();
+                    }}
+                    className="rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#744C2F]"
+                  >
+                    Show All Handicrafts
+                  </button>
+                  {submittedSearchQuery.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => openStudioWithSearchSeed(submittedSearchQuery)}
+                      className="rounded-lg border border-[#8B5E3C] bg-[#F7F2E8] px-4 py-2 text-xs font-semibold text-[#8B5E3C] hover:bg-[#E9DDC8]"
+                    >
+                      Customize in 3D Studio →
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <>
@@ -1264,6 +1949,11 @@ export default function App() {
                     const isUpcycled = Boolean(
                       product.isTrashToArt || product.category === 'Trash into Art',
                     );
+                    const isOwnListing = isOwnStudioListing(product, currentUser);
+                    const matchBadge = isAnySearchActive
+                      ? searchEvaluation.matchTagsByProductId[product.id] ??
+                        (isImageAiSearchActive ? 'Matches: Visual AI' : undefined)
+                      : undefined;
 
                     return (
                       <div
@@ -1279,11 +1969,52 @@ export default function App() {
                         }}
                         className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-[#DFD3BF] bg-white text-left transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5E3C]"
                       >
-                        <CraftArtwork
-                          artworkKey={product.artworkKey}
-                          title={product.title}
-                          imageDataUrl={product.imageDataUrl}
-                        />
+                        <div className="relative">
+                          <CraftArtwork
+                            artworkKey={product.artworkKey}
+                            title={product.title}
+                            imageDataUrl={product.imageDataUrl}
+                          />
+                          {isOwnListing && (
+                            <span className="absolute top-3 left-3 z-10 rounded-full border border-[#8B5E3C]/35 bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C] shadow-sm backdrop-blur-sm">
+                              Your Listing
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleWishlist(product);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.stopPropagation();
+                              }
+                            }}
+                            aria-label={
+                              wishlistItems.includes(product.id)
+                                ? `Remove ${product.title} from wishlist`
+                                : `Add ${product.title} to wishlist`
+                            }
+                            aria-pressed={wishlistItems.includes(product.id)}
+                            title={
+                              wishlistItems.includes(product.id)
+                                ? 'Remove from Wishlist'
+                                : 'Add to Wishlist'
+                            }
+                            className={`absolute top-3 right-3 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition-all ${
+                              wishlistItems.includes(product.id)
+                                ? 'border-[#B83B2B]/40 bg-white/95 text-[#B83B2B] shadow-sm'
+                                : 'border-[#DFD3BF] bg-white/90 text-[#6C5E52] hover:border-[#B83B2B]/40 hover:text-[#B83B2B]'
+                            }`}
+                          >
+                            <Heart
+                              className={`h-4 w-4 ${
+                                wishlistItems.includes(product.id) ? 'fill-current' : ''
+                              }`}
+                            />
+                          </button>
+                        </div>
 
                         <div className="flex flex-1 flex-col justify-between p-5">
                           <div>
@@ -1320,26 +2051,74 @@ export default function App() {
                                 <p className="text-xs text-[#6C5E52]">Master Artisan · India</p>
                               )}
                             </div>
+                            {matchBadge && (
+                              <p className="mt-2 inline-flex items-center gap-1 rounded-md border border-[#A3A17A]/50 bg-[#F7F2E8] px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]">
+                                <Sparkles className="h-3 w-3 shrink-0 text-[#8B5E3C]" />
+                                <span>{matchBadge}</span>
+                              </p>
+                            )}
                           </div>
 
-                          <div className="mt-4 flex items-center justify-between gap-2">
-                            <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
-                              ₹{product.priceINR.toLocaleString('en-IN')}
-                            </span>
-                            {(isUpcycled || product.customizable) && (
-                              <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                {isUpcycled && (
-                                  <span className="rounded-full border border-[#A3A17A]/50 bg-[#A3A17A]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#3E342B]">
-                                    Upcycled
-                                  </span>
-                                )}
-                                {product.customizable && (
-                                  <span className="rounded-full border border-[#8B5E3C]/25 bg-[#8B5E3C]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
-                                    Customizable
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                          <div className="mt-4 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
+                                ₹{product.priceINR.toLocaleString('en-IN')}
+                              </span>
+                              {(isUpcycled || product.customizable) && (
+                                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                  {isUpcycled && (
+                                    <span className="rounded-full border border-[#A3A17A]/50 bg-[#A3A17A]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#3E342B]">
+                                      Upcycled
+                                    </span>
+                                  )}
+                                  {product.customizable && (
+                                    <span className="rounded-full border border-[#8B5E3C]/25 bg-[#8B5E3C]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
+                                      Customizable
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 border-t border-[#E9DDC8] pt-3">
+                              {isOwnListing ? (
+                                <span className="inline-flex items-center rounded-full border border-[#8B5E3C]/30 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
+                                  Your Listing
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-[#6C5E52]">
+                                  {product.stock > 0 ? `${product.stock} in stock` : 'Made to order'}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isOwnListing}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (handleAddToCart(product)) {
+                                    showToast('Added to Cart');
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.stopPropagation();
+                                  }
+                                }}
+                                title={
+                                  isOwnListing
+                                    ? 'You cannot add your own studio listing to cart'
+                                    : `Add ${product.title} to cart`
+                                }
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                  isOwnListing
+                                    ? 'cursor-not-allowed border border-[#DFD3BF] bg-[#F7F2E8] text-[#8A7B6D] opacity-65'
+                                    : 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white'
+                                }`}
+                              >
+                                <ShoppingBag className="h-3.5 w-3.5" />
+                                <span>Add to Cart</span>
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -1423,16 +2202,53 @@ export default function App() {
               <div className="mt-8 grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-4">
                 {trashToArtProducts.map((item) => {
                   const maker = artisans.find((a) => a.id === item.artisanId);
+                  const isOwnListing = isOwnStudioListing(item, currentUser);
                   return (
                     <div
                       key={item.id}
                       className="flex flex-col justify-between overflow-hidden rounded-xl border border-[#DFD3BF] bg-white"
                     >
-                      <CraftArtwork
-                        artworkKey={item.artworkKey}
-                        title={item.title}
-                        imageDataUrl={item.imageDataUrl}
-                      />
+                      <div className="relative">
+                        <CraftArtwork
+                          artworkKey={item.artworkKey}
+                          title={item.title}
+                          imageDataUrl={item.imageDataUrl}
+                        />
+                        {isOwnListing && (
+                          <span className="absolute top-3 left-3 z-10 rounded-full border border-[#8B5E3C]/35 bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C] shadow-sm backdrop-blur-sm">
+                            Your Listing
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleWishlist(item);
+                          }}
+                          aria-label={
+                            wishlistItems.includes(item.id)
+                              ? `Remove ${item.title} from wishlist`
+                              : `Add ${item.title} to wishlist`
+                          }
+                          aria-pressed={wishlistItems.includes(item.id)}
+                          title={
+                            wishlistItems.includes(item.id)
+                              ? 'Remove from Wishlist'
+                              : 'Add to Wishlist'
+                          }
+                          className={`absolute top-3 right-3 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition-all ${
+                            wishlistItems.includes(item.id)
+                              ? 'border-[#B83B2B]/40 bg-white/95 text-[#B83B2B] shadow-sm'
+                              : 'border-[#DFD3BF] bg-white/90 text-[#6C5E52] hover:border-[#B83B2B]/40 hover:text-[#B83B2B]'
+                          }`}
+                        >
+                          <Heart
+                            className={`h-4 w-4 ${
+                              wishlistItems.includes(item.id) ? 'fill-current' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
                       <div className="flex flex-1 flex-col justify-between p-5">
                         <div>
                           <p className="font-mono text-xs font-medium text-[#5E5C3E]">
@@ -1468,17 +2284,50 @@ export default function App() {
                             {item.craftDna.sustainabilityNote}
                           </p>
                         </div>
-                        <div className="mt-4 flex items-center justify-between border-t border-[#E9DDC8] pt-3">
-                          <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
-                            ₹{item.priceINR.toLocaleString('en-IN')}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => openProductDetail(item, false)}
-                            className="text-xs font-semibold text-[#8B5E3C] hover:underline"
-                          >
-                            Inspect Craft DNA →
-                          </button>
+                        <div className="mt-4 space-y-2.5 border-t border-[#E9DDC8] pt-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-base font-semibold tabular-nums text-[#3E342B]">
+                              ₹{item.priceINR.toLocaleString('en-IN')}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openProductDetail(item, false)}
+                              className="text-xs font-semibold text-[#8B5E3C] hover:underline"
+                            >
+                              Inspect Craft DNA →
+                            </button>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            {isOwnListing ? (
+                              <span className="inline-flex items-center rounded-full border border-[#8B5E3C]/30 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
+                                Your Listing
+                              </span>
+                            ) : (
+                              <span />
+                            )}
+                            <button
+                              type="button"
+                              disabled={isOwnListing}
+                              onClick={() => {
+                                if (handleAddToCart(item)) {
+                                  showToast('Added to Cart');
+                                }
+                              }}
+                              title={
+                                isOwnListing
+                                  ? 'You cannot add your own studio listing to cart'
+                                  : `Add ${item.title} to cart`
+                              }
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                                isOwnListing
+                                  ? 'cursor-not-allowed border border-[#DFD3BF] bg-[#F7F2E8] text-[#8A7B6D] opacity-65'
+                                  : 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white'
+                              }`}
+                            >
+                              <ShoppingBag className="h-3.5 w-3.5" />
+                              <span>Add to Cart</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -1524,7 +2373,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => navigateTo('login')}
+              onClick={openArtisanDashboard}
+              className="font-medium text-[#3E342B] hover:underline"
+            >
+              Artisan Dashboard
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal({ tab: 'login', role: 'buyer' })}
               className="font-medium text-[#8B5E3C] hover:underline"
             >
               Login / Register
@@ -1548,10 +2404,18 @@ export default function App() {
         </button>
       </div>
 
-      {/* Global Drawers */}
+      {/* Global Drawers & Auth Modal */}
       <CartCheckoutDrawer
         isOpen={cartOpen}
         items={cart}
+        currentUser={currentUser}
+        checkoutStepSignal={checkoutStepSignal}
+        onRequireAuthForCheckout={() =>
+          requireAuth('Sign in to complete checkout', () => {
+            setCartOpen(true);
+            setCheckoutStepSignal((n) => n + 1);
+          })
+        }
         onClose={() => setCartOpen(false)}
         onUpdateQty={handleUpdateCartQty}
         onRemoveItem={handleRemoveCartItem}
@@ -1566,6 +2430,53 @@ export default function App() {
         artisans={artisans}
         onClose={() => setTrackingOpen(false)}
       />
+
+      <SavedDesignsDrawer
+        isOpen={savedDesignsOpen}
+        initialTab={savedDesignsInitialTab}
+        wishlistProducts={wishlistProducts}
+        designs={savedDesigns}
+        artisans={artisans}
+        loggedInArtisanId={
+          currentUser?.hasSellerAccess ? currentUser.artisanId : undefined
+        }
+        onClose={() => setSavedDesignsOpen(false)}
+        onMoveToCart={handleMoveWishlistToCart}
+        onRemoveWishlistItem={handleRemoveWishlistItem}
+        onSelectProduct={(prod) => openProductDetail(prod, false, 'home')}
+        onRemoveDesign={handleRemoveSavedDesign}
+        onLoadDesignInStudio={handleLoadDesignInStudio}
+        onOpenStudio={openScratchCustomStudio}
+      />
+
+      <AuthModal
+        isOpen={authModalOpen}
+        artisans={artisans}
+        initialTab={authModalTab}
+        initialRole={authModalRole}
+        gatePrompt={authGatePrompt}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthGatePrompt(null);
+          pendingAuthActionRef.current = null;
+        }}
+        onAuthSuccess={handleLoginSuccess}
+        onRegisterArtisan={handleRegisterArtisan}
+      />
+
+      {/* Non-blocking Toast Feedback */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#DFD3BF] bg-[#3E342B] px-4 py-2 text-xs font-semibold text-[#FAF6F0] shadow-xl"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-3.5 w-3.5 text-[#D4A017]" />
+            <span>{toastMessage}</span>
+          </span>
+        </div>
+      )}
     </div>
   );
 }

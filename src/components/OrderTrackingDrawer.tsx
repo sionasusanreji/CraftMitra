@@ -101,7 +101,9 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                         <span>{order.createdAt.slice(0, 10)}</span>
                         <span aria-hidden="true">·</span>
                         <span>
-                          {order.paymentMethod} ({order.paymentStatus})
+                          {order.paymentMethod}
+                          {order.paymentDetail ? ` (${order.paymentDetail})` : ''} ·{' '}
+                          {order.paymentStatus}
                         </span>
                       </div>
                       <h3 className="mt-1 font-display text-base font-semibold text-[#3E342B]">
@@ -161,10 +163,19 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                       <div>
                         <p className="font-semibold text-[#3E342B]">Tracking ID</p>
                         <p className="mt-0.5 font-mono text-[#6C5E52]">{order.trackingCode}</p>
-                        <p className="mt-0.5 flex items-center gap-1 text-[#6C5E52]">
-                          <MapPin className="h-3 w-3" />
-                          <span>{order.city}</span>
+                        <p className="mt-0.5 flex items-start gap-1 text-[#6C5E52]">
+                          <MapPin className="mt-0.5 h-3 w-3 shrink-0" />
+                          <span>
+                            {order.shippingAddress ? `${order.shippingAddress}, ` : ''}
+                            {order.city}
+                            {order.pincode ? ` – ${order.pincode}` : ''}
+                          </span>
                         </p>
+                        {order.buyerPhone && (
+                          <p className="mt-0.5 font-mono text-[11px] text-[#6C5E52]">
+                            {order.buyerPhone}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
