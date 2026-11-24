@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, ShieldCheck, ShoppingBag, Sparkles, Store, UserCheck } from 'lucide-react';
+import { ArrowLeft, Lock, ShieldCheck, ShoppingBag, Sparkles, Store, UserCheck } from 'lucide-react';
 import type { Artisan, CraftCategory, UserRole, UserSession } from '../types/craftmitra';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { supabaseSignIn, supabaseSignUp, supabaseUpgradeToArtisan } from '../lib/supabaseAuth';
 
 interface LoginRegisterViewProps {
   artisans: Artisan[];
@@ -33,6 +35,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
   // Shared credentials
   const [name, setName] = useState(upgradeAccount?.name ?? '');
   const [emailOrPhone, setEmailOrPhone] = useState(upgradeAccount?.emailOrPhone ?? '');
+  const [password, setPassword] = useState('');
 
   // Artisan-specific fields
   const [workshopName, setWorkshopName] = useState('');
@@ -64,6 +67,185 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
     e.preventDefault();
     setError(null);
 
+    // 1. Account Upgrade Flow (Logged-in buyer becoming an artisan)
+    if (isUpgradingBuyer && upgradeAccount) {
+      if (!city.trim() || !stateName.trim() || !bio.trim()) {
+        setError('Please complete your Workshop City, State, and Artisan Bio to upgrade.');
+        return;
+      }
+
+      if (isSupabaseConfigured) {
+        setSubmitting(true);
+        try {
+          const { session, error: upErr } = await supabaseUpgradeToArtisan(upgradeAccount, {
+            workshopName: workshopName.trim() || `${upgradeAccount.name} Craft Studio`,
+            craftSpecialty,
+            craftTradition: craftTradition.trim() || `${craftSpecialty} Heritage Studio`,
+            city: city.trim(),
+            state: stateName.trim(),
+            bio: bio.trim(),
+            upcyclesWaste,
+            specialties: [craftSpecialty],
+          });
+
+          if (upErr) {
+            setError(upErr);
+            return;
+          }
+
+          if (session) {
+            onLoginSuccess(session);
+            return;
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Failed to upgrade account.');
+          return;
+        } finally {
+          setSubmitting(false);
+        }
+      }
+    }
+
+    // 2. Production Supabase Auth Flow (when credentials are configured)
+    if (isSupabaseConfigured) {
+      if (role === 'buyer') {
+        if (!name.trim() || !emailOrPhone.trim()) {
+          setError('Please enter your Full Name and Email Address.');
+          return;
+        }
+
+        if (!password.trim()) {
+          setError('Please enter a password for your account.');
+          return;
+        }
+
+        setSubmitting(true);
+        try {
+          // Attempt sign in first; if user not found, proceed to sign up
+          const signInRes = await supabaseSignIn({
+            email: emailOrPhone.trim(),
+            password,
+          });
+
+          if (signInRes.session) {
+            onLoginSuccess(signInRes.session);
+            return;
+          }
+
+          // If sign in indicated no such user or credentials fail, attempt registration
+          const signUpRes = await supabaseSignUp({
+            email: emailOrPhone.trim(),
+            password,
+            fullName: name.trim(),
+            role: 'buyer',
+          });
+
+          if (signUpRes.error) {
+            setError(signUpRes.error);
+            return;
+          }
+
+          if (signUpRes.emailConfirmationRequired) {
+            setError('Account registered! Please check your email to confirm your account.');
+            return;
+          }
+
+          if (signUpRes.session) {
+            onLoginSuccess(signUpRes.session);
+            return;
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Buyer authentication failed.');
+          return;
+        } finally {
+          setSubmitting(false);
+        }
+      } else {
+        // Artisan Supabase flow
+        if (artisanAuthMode === 'existing') {
+          if (!emailOrPhone.trim() || !password.trim()) {
+            setError('Please enter your studio email and password to sign in.');
+            return;
+          }
+
+          setSubmitting(true);
+          try {
+            const { session, error: signInErr } = await supabaseSignIn({
+              email: emailOrPhone.trim(),
+              password,
+            });
+
+            if (signInErr) {
+              setError(signInErr);
+              return;
+            }
+
+            if (session) {
+              onLoginSuccess(session);
+              return;
+            }
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Studio login failed.');
+            return;
+          } finally {
+            setSubmitting(false);
+          }
+        } else {
+          // Register new workshop via Supabase
+          if (!name.trim() || !emailOrPhone.trim() || !city.trim() || !stateName.trim() || !bio.trim()) {
+            setError('Please complete your Name, Email, Workshop City, State, and Artisan Bio.');
+            return;
+          }
+
+          if (!password.trim()) {
+            setError('Please enter a password for your artisan studio account.');
+            return;
+          }
+
+          setSubmitting(true);
+          try {
+            const { session, error: signUpErr, emailConfirmationRequired } = await supabaseSignUp({
+              email: emailOrPhone.trim(),
+              password,
+              fullName: name.trim(),
+              role: 'artisan',
+              artisanDetails: {
+                workshopName: workshopName.trim() || `${name.trim()} Craft Studio`,
+                craftSpecialty,
+                craftTradition: craftTradition.trim() || `${craftSpecialty} Heritage Studio`,
+                city: city.trim(),
+                state: stateName.trim(),
+                bio: bio.trim(),
+                specialties: [craftSpecialty],
+                upcyclesWaste: upcyclesWaste || craftSpecialty === 'Trash into Art',
+              },
+            });
+
+            if (signUpErr) {
+              setError(signUpErr);
+              return;
+            }
+
+            if (emailConfirmationRequired) {
+              setError('Studio registered! Please check your email to verify your workshop account.');
+              return;
+            }
+
+            if (session) {
+              onLoginSuccess(session);
+              return;
+            }
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Artisan registration failed.');
+            return;
+          } finally {
+            setSubmitting(false);
+          }
+        }
+      }
+    }
+
+    // 3. Local Prototype Fallback (when Supabase is unconfigured)
     if (role === 'buyer') {
       if (!name.trim() || !emailOrPhone.trim()) {
         setError('Please enter your Name and Email or Phone number to continue.');
@@ -301,7 +483,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       htmlFor="login-artisan-contact"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Email or Phone (Optional)
+                      Studio Email *
                     </label>
                     <input
                       id="login-artisan-contact"
@@ -314,17 +496,17 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                   </div>
                   <div>
                     <label
-                      htmlFor="login-artisan-operator"
+                      htmlFor="login-artisan-password"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Display Name (Optional)
+                      Password {isSupabaseConfigured ? '*' : '(Optional in demo)'}
                     </label>
                     <input
-                      id="login-artisan-operator"
-                      type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Leave blank to use artisan name"
+                      id="login-artisan-password"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter studio password"
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                     />
                   </div>
@@ -355,16 +537,37 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       htmlFor="auth-contact"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Email or Phone Number *
+                      Email Address *
                     </label>
                     <input
                       id="auth-contact"
-                      type="text"
+                      type="email"
                       required
                       value={emailOrPhone}
                       onChange={(e) => setEmailOrPhone(e.target.value)}
-                      placeholder="name@example.in or +91 98..."
+                      placeholder="name@example.in"
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-xs font-semibold text-[#3E342B]"
+                  >
+                    Password {isSupabaseConfigured ? '*' : '(Optional in sandbox mode)'}
+                  </label>
+                  <div className="relative mt-1">
+                    <Lock className="absolute left-3 top-3 h-4 w-4 text-[#8C7A6B]" />
+                    <input
+                      id="auth-password"
+                      type="password"
+                      required={isSupabaseConfigured}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter account password (min 6 characters)"
+                      className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-3 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                     />
                   </div>
                 </div>

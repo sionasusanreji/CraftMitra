@@ -27,6 +27,11 @@ import {
   requestUserLocation,
   type UserLocation,
 } from './utils/geolocation';
+import {
+  hydrateUserSession,
+  subscribeToAuthChanges,
+  supabaseSignOut,
+} from './lib/supabaseAuth';
 import { computeDesignConfigKey } from './utils/designConfigKey';
 import {
   buildStudioDesignFromSearchQuery,
@@ -1060,6 +1065,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    supabaseSignOut();
     setCurrentUser(null);
     setCart([]);
     clearGuestCartStorage();
@@ -1074,6 +1080,40 @@ export default function App() {
       navigateTo('home');
     }
   };
+
+  // Supabase Auth Hydration & Real-time Session Listener
+  useEffect(() => {
+    let isMounted = true;
+
+    // 1. Restore persisted Supabase session on initial mount
+    hydrateUserSession().then((session) => {
+      if (isMounted && session) {
+        handleLoginSuccess(session);
+      }
+    });
+
+    // 2. Subscribe to auth changes (sign-in, token refresh, sign-out)
+    const { unsubscribe } = subscribeToAuthChanges((session) => {
+      if (!isMounted) return;
+      if (session) {
+        handleLoginSuccess(session);
+      } else {
+        // If logged out from Supabase (and not currently running a local demo session), reset
+        setCurrentUser((prev) => {
+          if (prev && !prev.id.startsWith('usr-demo-')) {
+            handleLogout();
+            return null;
+          }
+          return prev;
+        });
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
+  }, []);
 
   // Quick Demo Switcher toggle (bottom-right badge)
   const isCurrentlyArtisanView =

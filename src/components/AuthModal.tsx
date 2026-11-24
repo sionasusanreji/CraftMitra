@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import type { Artisan, CraftCategory, UserRole, UserSession } from '../types/craftmitra';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { supabaseSignIn, supabaseSignUp } from '../lib/supabaseAuth';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -115,6 +117,86 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
+    // 1. Production Supabase Auth Flow (when credentials are provided)
+    if (isSupabaseConfigured) {
+      setSubmitting(true);
+      try {
+        if (authTab === 'login') {
+          const { session, error: signInErr } = await supabaseSignIn({
+            email: email.trim(),
+            password,
+          });
+
+          if (signInErr) {
+            setError(signInErr);
+            return;
+          }
+
+          if (session) {
+            onAuthSuccess(session);
+            return;
+          }
+        } else {
+          // Register flow
+          const { session, error: signUpErr, emailConfirmationRequired } = await supabaseSignUp({
+            email: email.trim(),
+            password,
+            fullName: name.trim(),
+            role,
+            artisanDetails:
+              role === 'artisan'
+                ? {
+                    workshopName: studioName.trim(),
+                    craftSpecialty,
+                    craftTradition: `${craftSpecialty} Heritage Studio`,
+                    city: 'Jaipur',
+                    state: 'Rajasthan',
+                    lat: 26.9124,
+                    lng: 75.7873,
+                    yearsExperience: 8,
+                    bio: `Direct-from-maker ${craftSpecialty.toLowerCase()} studio founded by ${name.trim()} at ${studioName.trim()}.`,
+                    galleryType: 'Rural Workshop',
+                    visitingHours: 'Mon–Sat · 10:00 AM – 6:00 PM',
+                    specialties: [craftSpecialty],
+                    portraitKey:
+                      craftSpecialty === 'Wood & Brass'
+                        ? 'artisan-metalsmith'
+                        : craftSpecialty === 'Textiles'
+                          ? 'artisan-weaver'
+                          : craftSpecialty === 'Paintings & Drawings'
+                            ? 'artisan-madhubani'
+                            : craftSpecialty === 'Trash into Art'
+                              ? 'artisan-upcycler'
+                              : 'artisan-potter',
+                    upcyclesWaste: craftSpecialty === 'Trash into Art',
+                  }
+                : undefined,
+          });
+
+          if (signUpErr) {
+            setError(signUpErr);
+            return;
+          }
+
+          if (emailConfirmationRequired) {
+            setError('Account created! Please check your email inbox to confirm your account.');
+            return;
+          }
+
+          if (session) {
+            onAuthSuccess(session);
+            return;
+          }
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Authentication failed.');
+        return;
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
+    // 2. Safe Local Prototype Fallback (when Supabase env vars are not yet set)
     if (role === 'buyer') {
       const displayName =
         authTab === 'register'
@@ -207,9 +289,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Top Modal Header */}
         <div className="flex items-start justify-between border-b border-[#DFD3BF] bg-white px-6 py-4">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5E5C3E]">
-              CraftMitra Account Access
-            </p>
+            <div className="flex items-center gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5E5C3E]">
+                CraftMitra Account Access
+              </p>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  isSupabaseConfigured
+                    ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#6C5E52]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isSupabaseConfigured ? 'bg-emerald-500 animate-pulse' : 'bg-[#A3A17A]'
+                  }`}
+                />
+                {isSupabaseConfigured ? 'Supabase Connected' : 'Local Prototype Mode'}
+              </span>
+            </div>
             <h2
               id="auth-modal-title"
               className="mt-0.5 font-display text-2xl font-semibold text-[#3E342B]"
