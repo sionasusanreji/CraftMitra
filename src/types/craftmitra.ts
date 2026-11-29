@@ -157,6 +157,7 @@ export interface Artisan {
   visitingHours: string;
   specialties: CraftCategory[];
   portraitKey: string;
+  portraitUrl?: string;
   upcyclesWaste: boolean;
   verifiedDirect: boolean;
 }

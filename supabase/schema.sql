@@ -1,6 +1,6 @@
 -- ==============================================================================
 -- CraftMitra — Supabase & PostgreSQL Production Database Schema
--- Run this in the Supabase Dashboard -> SQL Editor
+-- Idempotent script: Safe to run in Supabase Dashboard -> SQL Editor
 -- ==============================================================================
 
 -- 1. Enable UUID extension if not already present
@@ -25,14 +25,17 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Public profiles are viewable by everyone." ON public.profiles;
 CREATE POLICY "Public profiles are viewable by everyone."
   ON public.profiles FOR SELECT
   USING (true);
 
+DROP POLICY IF EXISTS "Users can insert their own profile." ON public.profiles;
 CREATE POLICY "Users can insert their own profile."
   ON public.profiles FOR INSERT
   WITH CHECK (auth.uid() = id);
 
+DROP POLICY IF EXISTS "Users can update their own profile." ON public.profiles;
 CREATE POLICY "Users can update their own profile."
   ON public.profiles FOR UPDATE
   USING (auth.uid() = id);
@@ -65,15 +68,18 @@ CREATE TABLE IF NOT EXISTS public.artisans (
 
 ALTER TABLE public.artisans ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Artisan directory is viewable by everyone." ON public.artisans;
 CREATE POLICY "Artisan directory is viewable by everyone."
   ON public.artisans FOR SELECT
   USING (true);
 
+DROP POLICY IF EXISTS "Authenticated users can create their own artisan workshop." ON public.artisans;
 CREATE POLICY "Authenticated users can create their own artisan workshop."
   ON public.artisans FOR INSERT
   TO authenticated
   WITH CHECK (auth.uid() = owner_user_id);
 
+DROP POLICY IF EXISTS "Artisans can update only their own workshop." ON public.artisans;
 CREATE POLICY "Artisans can update only their own workshop."
   ON public.artisans FOR UPDATE
   TO authenticated
@@ -107,6 +113,7 @@ CREATE TABLE IF NOT EXISTS public.products (
 
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Active products are viewable by everyone." ON public.products;
 CREATE POLICY "Active products are viewable by everyone."
   ON public.products FOR SELECT
   USING (is_active = true OR EXISTS (
@@ -114,6 +121,7 @@ CREATE POLICY "Active products are viewable by everyone."
     WHERE artisans.id = products.artisan_id AND artisans.owner_user_id = auth.uid()
   ));
 
+DROP POLICY IF EXISTS "Artisans can create products under their workshop." ON public.products;
 CREATE POLICY "Artisans can create products under their workshop."
   ON public.products FOR INSERT
   TO authenticated
@@ -122,6 +130,7 @@ CREATE POLICY "Artisans can create products under their workshop."
     WHERE artisans.id = products.artisan_id AND artisans.owner_user_id = auth.uid()
   ));
 
+DROP POLICY IF EXISTS "Artisans can update products under their workshop." ON public.products;
 CREATE POLICY "Artisans can update products under their workshop."
   ON public.products FOR UPDATE
   TO authenticated
@@ -142,7 +151,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
   shipping_address TEXT NOT NULL,
   city TEXT NOT NULL,
   pincode TEXT NOT NULL,
-  payment_method TEXT NOT NULL CHECK (payment_method IN ('UPI', 'Card', 'Net Banking', 'Cash on Delivery')),
+  payment_method TEXT NOT NULL CHECK (payment_method IN ('UPI', 'Card', 'Net Banking', 'NetBanking', 'Cash on Delivery')),
   payment_detail TEXT,
   payment_status TEXT NOT NULL DEFAULT 'Paid' CHECK (payment_status IN ('Paid', 'COD Pending', 'Pending', 'Failed')),
   status TEXT NOT NULL DEFAULT 'Placed' CHECK (status IN ('Placed', 'Paid', 'Crafting', 'Quality Check', 'Shipped', 'Out for Delivery', 'Delivered')),
@@ -159,11 +168,6 @@ CREATE TABLE IF NOT EXISTS public.orders (
 
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Buyers can view their own orders."
-  ON public.orders FOR SELECT
-  TO authenticated
-  USING (auth.uid() = buyer_user_id);
-
 CREATE TABLE IF NOT EXISTS public.order_items (
   id BIGSERIAL PRIMARY KEY,
   order_id TEXT NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
@@ -178,35 +182,60 @@ CREATE TABLE IF NOT EXISTS public.order_items (
 
 ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
 
+-- Helper function to break infinite RLS recursion between orders and order_items
+CREATE OR REPLACE FUNCTION public.is_order_artisan(_order_id TEXT, _user_id UUID)
+RETURNS BOOLEAN AS $$
+BEGIN
+  RETURN EXISTS (
+    SELECT 1 FROM public.order_items oi
+    JOIN public.artisans a ON a.id = oi.artisan_id
+    WHERE oi.order_id = _order_id AND a.owner_user_id = _user_id
+  );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
+
+DROP POLICY IF EXISTS "Buyers can view their own orders." ON public.orders;
+CREATE POLICY "Buyers can view their own orders."
+  ON public.orders FOR SELECT
+  TO authenticated
+  USING (auth.uid() = buyer_user_id);
+
+DROP POLICY IF EXISTS "Buyers can insert their own orders." ON public.orders;
+CREATE POLICY "Buyers can insert their own orders."
+  ON public.orders FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() = buyer_user_id);
+
+DROP POLICY IF EXISTS "Artisans can view orders containing their crafted items." ON public.orders;
+CREATE POLICY "Artisans can view orders containing their crafted items."
+  ON public.orders FOR SELECT
+  TO authenticated
+  USING (public.is_order_artisan(id, auth.uid()));
+
+DROP POLICY IF EXISTS "Artisans can update order progress and notes." ON public.orders;
+CREATE POLICY "Artisans can update order progress and notes."
+  ON public.orders FOR UPDATE
+  TO authenticated
+  USING (public.is_order_artisan(id, auth.uid()));
+
+DROP POLICY IF EXISTS "Order items viewable by order buyer or item artisan." ON public.order_items;
 CREATE POLICY "Order items viewable by order buyer or item artisan."
   ON public.order_items FOR SELECT
   TO authenticated
   USING (
-    EXISTS (SELECT 1 FROM public.orders WHERE orders.id = order_items.order_id AND orders.buyer_user_id = auth.uid())
+    EXISTS (SELECT 1 FROM public.orders o WHERE o.id = order_items.order_id AND o.buyer_user_id = auth.uid())
     OR
-    EXISTS (SELECT 1 FROM public.artisans WHERE artisans.id = order_items.artisan_id AND artisans.owner_user_id = auth.uid())
+    EXISTS (SELECT 1 FROM public.artisans a WHERE a.id = order_items.artisan_id AND a.owner_user_id = auth.uid())
   );
 
--- Artisans can view orders containing their items
-CREATE POLICY "Artisans can view orders containing their crafted items."
-  ON public.orders FOR SELECT
+DROP POLICY IF EXISTS "Buyers can insert items for their own orders." ON public.order_items;
+CREATE POLICY "Buyers can insert items for their own orders."
+  ON public.order_items FOR INSERT
   TO authenticated
-  USING (
+  WITH CHECK (
     EXISTS (
-      SELECT 1 FROM public.order_items
-      JOIN public.artisans ON artisans.id = order_items.artisan_id
-      WHERE order_items.order_id = orders.id AND artisans.owner_user_id = auth.uid()
-    )
-  );
-
-CREATE POLICY "Artisans can update order progress and notes."
-  ON public.orders FOR UPDATE
-  TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.order_items
-      JOIN public.artisans ON artisans.id = order_items.artisan_id
-      WHERE order_items.order_id = orders.id AND artisans.owner_user_id = auth.uid()
+      SELECT 1 FROM public.orders o
+      WHERE o.id = order_items.order_id AND o.buyer_user_id = auth.uid()
     )
   );
 
@@ -234,11 +263,19 @@ CREATE TABLE IF NOT EXISTS public.custom_order_requests (
 
 ALTER TABLE public.custom_order_requests ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Buyers can view their own custom requests." ON public.custom_order_requests;
 CREATE POLICY "Buyers can view their own custom requests."
   ON public.custom_order_requests FOR SELECT
   TO authenticated
   USING (auth.uid() = buyer_user_id);
 
+DROP POLICY IF EXISTS "Buyers can create custom requests." ON public.custom_order_requests;
+CREATE POLICY "Buyers can create custom requests."
+  ON public.custom_order_requests FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() = buyer_user_id);
+
+DROP POLICY IF EXISTS "Artisans can view custom requests sent to their workshop." ON public.custom_order_requests;
 CREATE POLICY "Artisans can view custom requests sent to their workshop."
   ON public.custom_order_requests FOR SELECT
   TO authenticated
@@ -247,6 +284,7 @@ CREATE POLICY "Artisans can view custom requests sent to their workshop."
     WHERE artisans.id = custom_order_requests.artisan_id AND artisans.owner_user_id = auth.uid()
   ));
 
+DROP POLICY IF EXISTS "Artisans can update custom requests sent to their workshop." ON public.custom_order_requests;
 CREATE POLICY "Artisans can update custom requests sent to their workshop."
   ON public.custom_order_requests FOR UPDATE
   TO authenticated
@@ -270,6 +308,7 @@ CREATE TABLE IF NOT EXISTS public.cart_items (
 
 ALTER TABLE public.cart_items ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users manage their own cart items." ON public.cart_items;
 CREATE POLICY "Users manage their own cart items."
   ON public.cart_items FOR ALL
   TO authenticated
@@ -285,6 +324,7 @@ CREATE TABLE IF NOT EXISTS public.wishlist_items (
 
 ALTER TABLE public.wishlist_items ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users manage their own wishlist." ON public.wishlist_items;
 CREATE POLICY "Users manage their own wishlist."
   ON public.wishlist_items FOR ALL
   TO authenticated
@@ -318,6 +358,7 @@ CREATE TABLE IF NOT EXISTS public.saved_custom_designs (
 
 ALTER TABLE public.saved_custom_designs ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Users manage their own saved designs." ON public.saved_custom_designs;
 CREATE POLICY "Users manage their own saved designs."
   ON public.saved_custom_designs FOR ALL
   TO authenticated
@@ -339,30 +380,77 @@ CREATE TABLE IF NOT EXISTS public.reviews (
 
 ALTER TABLE public.reviews ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS "Reviews are viewable by everyone." ON public.reviews;
 CREATE POLICY "Reviews are viewable by everyone."
   ON public.reviews FOR SELECT
   USING (true);
 
+DROP POLICY IF EXISTS "Buyers can submit reviews." ON public.reviews;
 CREATE POLICY "Buyers can submit reviews."
   ON public.reviews FOR INSERT
   TO authenticated
   WITH CHECK (auth.uid() = buyer_user_id);
 
 -- ==============================================================================
--- 9. Profile Trigger (Creates profiles row on auth.users sign-up)
+-- 9. Automatic Profile & Artisan Creation Trigger
 -- ==============================================================================
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
+DECLARE
+  _role TEXT;
+  _is_artisan BOOLEAN;
+  _full_name TEXT;
+  _artisan_id TEXT;
 BEGIN
-  INSERT INTO public.profiles (id, full_name, email, role, has_seller_access)
+  _role := COALESCE(NEW.raw_user_meta_data->>'role', 'buyer');
+  _is_artisan := (_role = 'artisan');
+  _full_name := COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1));
+
+  -- 1. Create or update profile row
+  INSERT INTO public.profiles (id, full_name, email, phone, role, has_seller_access)
   VALUES (
     NEW.id,
-    COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
+    _full_name,
     NEW.email,
-    COALESCE(NEW.raw_user_meta_data->>'role', 'buyer'),
-    (COALESCE(NEW.raw_user_meta_data->>'role', 'buyer') = 'artisan')
+    NEW.raw_user_meta_data->>'phone',
+    _role,
+    _is_artisan
   )
-  ON CONFLICT (id) DO NOTHING;
+  ON CONFLICT (id) DO UPDATE SET
+    full_name = EXCLUDED.full_name,
+    email = EXCLUDED.email,
+    phone = COALESCE(EXCLUDED.phone, public.profiles.phone),
+    role = EXCLUDED.role,
+    has_seller_access = EXCLUDED.has_seller_access;
+
+  -- 2. If registering as an artisan with workshop details, create the artisan workshop row
+  IF _is_artisan AND NEW.raw_user_meta_data->>'workshop_name' IS NOT NULL THEN
+    _artisan_id := 'art-' || substring(NEW.id::text from 1 for 8);
+    INSERT INTO public.artisans (
+      id, owner_user_id, name, workshop_name, craft_tradition,
+      city, state, lat, lng, years_experience, bio,
+      gallery_type, visiting_hours, specialties, portrait_key, upcycles_waste, verified_direct
+    ) VALUES (
+      _artisan_id,
+      NEW.id,
+      _full_name,
+      NEW.raw_user_meta_data->>'workshop_name',
+      COALESCE(NEW.raw_user_meta_data->>'craft_tradition', 'Heritage Craft Studio'),
+      COALESCE(NEW.raw_user_meta_data->>'city', 'Jaipur'),
+      COALESCE(NEW.raw_user_meta_data->>'state', 'Rajasthan'),
+      26.9124, 75.7873,
+      COALESCE((NEW.raw_user_meta_data->>'years_experience')::INTEGER, 8),
+      COALESCE(NEW.raw_user_meta_data->>'bio', 'Craft atelier founded by ' || _full_name),
+      'Rural Workshop',
+      'Mon–Sat · 10:00 AM – 6:00 PM',
+      ARRAY[COALESCE(NEW.raw_user_meta_data->>'craft_specialty', 'Pottery')],
+      COALESCE(NEW.raw_user_meta_data->>'portrait_key', 'artisan-potter'),
+      COALESCE((NEW.raw_user_meta_data->>'upcycles_waste')::BOOLEAN, false),
+      false
+    )
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
@@ -371,3 +459,86 @@ DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- ==============================================================================
+-- 10. Atomic Order Creation & Stock Decrement RPC Function
+-- ==============================================================================
+CREATE OR REPLACE FUNCTION public.create_order_with_items(
+  _order JSONB,
+  _items JSONB
+)
+RETURNS JSONB AS $$
+DECLARE
+  _item JSONB;
+  _product_id TEXT;
+  _qty INTEGER;
+  _current_stock INTEGER;
+BEGIN
+  -- 1. Lock and verify stock for all inventory items
+  FOR _item IN SELECT * FROM jsonb_array_elements(_items) LOOP
+    _product_id := _item->>'productId';
+    _qty := (_item->>'quantity')::INTEGER;
+    IF _product_id IS NOT NULL AND NOT _product_id LIKE 'REQ-%' THEN
+      SELECT stock INTO _current_stock FROM public.products WHERE id = _product_id FOR UPDATE;
+      IF _current_stock IS NOT NULL AND _current_stock < _qty THEN
+        RAISE EXCEPTION 'Insufficient stock for product %', _product_id;
+      END IF;
+    END IF;
+  END LOOP;
+
+  -- 2. Insert order
+  INSERT INTO public.orders (
+    id, buyer_user_id, buyer_name, buyer_email, buyer_phone,
+    shipping_address, city, pincode, payment_method, payment_detail,
+    payment_status, status, subtotal_inr, shipping_inr, total_inr,
+    tracking_code, artisan_note, estimated_delivery, is_custom_order
+  ) VALUES (
+    _order->>'id',
+    (_order->>'buyer_user_id')::UUID,
+    _order->>'buyer_name',
+    _order->>'buyer_email',
+    _order->>'buyer_phone',
+    _order->>'shipping_address',
+    _order->>'city',
+    _order->>'pincode',
+    _order->>'payment_method',
+    _order->>'payment_detail',
+    COALESCE(_order->>'payment_status', 'Paid'),
+    COALESCE(_order->>'status', 'Placed'),
+    (_order->>'subtotal_inr')::NUMERIC,
+    (_order->>'shipping_inr')::NUMERIC,
+    (_order->>'total_inr')::NUMERIC,
+    _order->>'tracking_code',
+    COALESCE(_order->>'artisan_note', ''),
+    _order->>'estimated_delivery',
+    COALESCE((_order->>'is_custom_order')::BOOLEAN, false)
+  );
+
+  -- 3. Insert items and decrement stock atomically
+  FOR _item IN SELECT * FROM jsonb_array_elements(_items) LOOP
+    _product_id := _item->>'productId';
+    _qty := (_item->>'quantity')::INTEGER;
+
+    INSERT INTO public.order_items (
+      order_id, product_id, artisan_id, title, price_inr, quantity, custom_note, three_d_config
+    ) VALUES (
+      _order->>'id',
+      CASE WHEN _product_id LIKE 'REQ-%' THEN NULL ELSE _product_id END,
+      _item->>'artisanId',
+      _item->>'title',
+      (_item->>'priceINR')::NUMERIC,
+      _qty,
+      _item->>'customNote',
+      _item->'threeDConfig'
+    );
+
+    IF _product_id IS NOT NULL AND NOT _product_id LIKE 'REQ-%' THEN
+      UPDATE public.products
+      SET stock = GREATEST(0, stock - _qty)
+      WHERE id = _product_id;
+    END IF;
+  END LOOP;
+
+  RETURN jsonb_build_object('success', true, 'order_id', _order->>'id');
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;

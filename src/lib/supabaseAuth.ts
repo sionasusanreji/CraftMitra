@@ -142,17 +142,25 @@ export function subscribeToAuthChanges(
 
   const {
     data: { subscription },
-  } = supabase.auth.onAuthStateChange(async (event, session) => {
-    if (event === 'SIGNED_OUT' || !session?.user) {
-      onSessionChange(null);
-      return;
-    }
+  } = supabase.auth.onAuthStateChange((event, session) => {
+    // Run asynchronously outside callback tick to prevent Supabase internal lock contention
+    setTimeout(async () => {
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        onSessionChange(null);
+        return;
+      }
 
-    if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-      const { profile, artisan } = await getUserProfileAndArtisan(session.user.id);
-      const userSession = buildUserSession(session.user, profile, artisan);
-      onSessionChange(userSession);
-    }
+      if (
+        event === 'SIGNED_IN' ||
+        event === 'INITIAL_SESSION' ||
+        event === 'TOKEN_REFRESHED' ||
+        event === 'USER_UPDATED'
+      ) {
+        const { profile, artisan } = await getUserProfileAndArtisan(session.user.id);
+        const userSession = buildUserSession(session.user, profile, artisan);
+        onSessionChange(userSession);
+      }
+    }, 0);
   });
 
   return {
@@ -256,14 +264,32 @@ export async function supabaseSignUp(
   try {
     const isArtisan = params.role === 'artisan';
 
+    const userMetadata: Record<string, any> = {
+      full_name: params.fullName.trim(),
+      role: params.role,
+      phone: params.phone?.trim() || null,
+    };
+
+    if (isArtisan && params.artisanDetails) {
+      const details = params.artisanDetails;
+      userMetadata.workshop_name = details.workshopName.trim();
+      userMetadata.craft_specialty = details.craftSpecialty;
+      userMetadata.craft_tradition =
+        details.craftTradition?.trim() || `${details.craftSpecialty} Heritage Studio`;
+      userMetadata.city = details.city?.trim() || 'Jaipur';
+      userMetadata.state = details.state?.trim() || 'Rajasthan';
+      userMetadata.bio = details.bio?.trim();
+      userMetadata.years_experience = details.yearsExperience ?? 8;
+      userMetadata.specialties = details.specialties || [details.craftSpecialty];
+      userMetadata.portrait_key = details.portraitKey || 'artisan-potter';
+      userMetadata.upcycles_waste = Boolean(details.upcyclesWaste);
+    }
+
     const { data, error } = await supabase.auth.signUp({
       email: params.email.trim(),
       password: params.password,
       options: {
-        data: {
-          full_name: params.fullName.trim(),
-          role: params.role,
-        },
+        data: userMetadata,
       },
     });
 
@@ -276,72 +302,17 @@ export async function supabaseSignUp(
       return { session: null, error: 'User registration failed to return user data.' };
     }
 
-    // 1. Create or upsert the profiles table row
-    const profilePayload: Partial<ProfileRow> = {
-      id: user.id,
-      full_name: params.fullName.trim(),
-      email: params.email.trim(),
-      phone: params.phone?.trim() || null,
-      role: params.role,
-      has_seller_access: isArtisan,
-    };
-
-    const { data: createdProfile, error: profileErr } = await supabase
-      .from('profiles')
-      .upsert(profilePayload)
-      .select()
-      .maybeSingle();
-
-    if (profileErr) {
-      console.warn('[CraftMitra Auth] Profile upsert notice:', profileErr.message);
-    }
-
-    let artisanObj: Artisan | null = null;
-
-    // 2. If registering as an artisan, create the workshop entry
-    if (isArtisan && params.artisanDetails) {
-      const details = params.artisanDetails;
-      const artisanId = `art-${user.id.slice(0, 8)}`;
-
-      const artisanRowPayload = {
-        id: artisanId,
-        owner_user_id: user.id,
-        name: params.fullName.trim(),
-        workshop_name: details.workshopName.trim(),
-        craft_tradition:
-          details.craftTradition?.trim() ||
-          `${details.craftSpecialty} Heritage Studio`,
-        city: details.city?.trim() || 'Jaipur',
-        state: details.state?.trim() || 'Rajasthan',
-        lat: details.lat ?? 26.9124,
-        lng: details.lng ?? 75.7873,
-        years_experience: details.yearsExperience ?? 8,
-        bio:
-          details.bio?.trim() ||
-          `Direct-from-maker ${details.craftSpecialty.toLowerCase()} workshop founded by ${params.fullName.trim()}.`,
-        gallery_type: details.galleryType || 'Rural Workshop',
-        visiting_hours: details.visitingHours || 'Mon–Sat · 10:00 AM – 6:00 PM',
-        specialties: details.specialties || [details.craftSpecialty],
-        portrait_key: details.portraitKey || 'artisan-potter',
-        upcycles_waste: Boolean(details.upcyclesWaste),
-        verified_direct: false,
+    // In Supabase, if an email already exists and email confirmation is on,
+    // signUp returns a user with identities: [] to prevent email enumeration.
+    if (user && Array.isArray(user.identities) && user.identities.length === 0) {
+      return {
+        session: null,
+        error: 'An account with this email address already exists. Please sign in instead.',
       };
-
-      const { data: createdArtisanRow, error: artisanErr } = await supabase
-        .from('artisans')
-        .insert(artisanRowPayload)
-        .select()
-        .maybeSingle();
-
-      if (artisanErr) {
-        console.warn('[CraftMitra Auth] Artisan workshop row insert error:', artisanErr.message);
-      } else if (createdArtisanRow) {
-        artisanObj = mapArtisanRowToArtisan(createdArtisanRow as ArtisanRow);
-      }
     }
 
-    // Check if email confirmation is required by Supabase project settings
-    if (!data.session && user && user.identities && user.identities.length > 0) {
+    // Check if email confirmation is required (no session returned)
+    if (!data.session) {
       return {
         session: null,
         error: null,
@@ -349,7 +320,74 @@ export async function supabaseSignUp(
       };
     }
 
-    const session = buildUserSession(user, createdProfile as ProfileRow, artisanObj);
+    // When session is immediately active (email confirmation disabled in Supabase):
+    let createdProfile: ProfileRow | null = null;
+    try {
+      const profilePayload: Partial<ProfileRow> = {
+        id: user.id,
+        full_name: params.fullName.trim(),
+        email: params.email.trim(),
+        phone: params.phone?.trim() || null,
+        role: params.role,
+        has_seller_access: isArtisan,
+      };
+
+      const { data: prof } = await supabase
+        .from('profiles')
+        .upsert(profilePayload)
+        .select()
+        .maybeSingle();
+
+      createdProfile = prof as ProfileRow | null;
+    } catch (profileErr) {
+      console.warn('[CraftMitra Auth] Client profile sync notice:', profileErr);
+    }
+
+    let artisanObj: Artisan | null = null;
+
+    if (isArtisan && params.artisanDetails) {
+      const details = params.artisanDetails;
+      const artisanId = `art-${user.id.slice(0, 8)}`;
+
+      try {
+        const artisanRowPayload = {
+          id: artisanId,
+          owner_user_id: user.id,
+          name: params.fullName.trim(),
+          workshop_name: details.workshopName.trim(),
+          craft_tradition:
+            details.craftTradition?.trim() || `${details.craftSpecialty} Heritage Studio`,
+          city: details.city?.trim() || 'Jaipur',
+          state: details.state?.trim() || 'Rajasthan',
+          lat: details.lat ?? 26.9124,
+          lng: details.lng ?? 75.7873,
+          years_experience: details.yearsExperience ?? 8,
+          bio:
+            details.bio?.trim() ||
+            `Direct-from-maker ${details.craftSpecialty.toLowerCase()} workshop founded by ${params.fullName.trim()}.`,
+          gallery_type: details.galleryType || 'Rural Workshop',
+          visiting_hours: details.visitingHours || 'Mon–Sat · 10:00 AM – 6:00 PM',
+          specialties: details.specialties || [details.craftSpecialty],
+          portrait_key: details.portraitKey || 'artisan-potter',
+          upcycles_waste: Boolean(details.upcyclesWaste),
+          verified_direct: false,
+        };
+
+        const { data: createdArtisanRow } = await supabase
+          .from('artisans')
+          .insert(artisanRowPayload)
+          .select()
+          .maybeSingle();
+
+        if (createdArtisanRow) {
+          artisanObj = mapArtisanRowToArtisan(createdArtisanRow as ArtisanRow);
+        }
+      } catch (artisanErr) {
+        console.warn('[CraftMitra Auth] Client artisan sync notice:', artisanErr);
+      }
+    }
+
+    const session = buildUserSession(user, createdProfile, artisanObj);
     return { session, error: null };
   } catch (err) {
     return {

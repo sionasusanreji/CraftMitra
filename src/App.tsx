@@ -32,6 +32,25 @@ import {
   subscribeToAuthChanges,
   supabaseSignOut,
 } from './lib/supabaseAuth';
+import { isSupabaseConfigured } from './lib/supabase';
+import {
+  fetchArtisans,
+  fetchProducts,
+  fetchUserCart,
+  saveUserCartItem,
+  removeUserCartItem,
+  clearUserCart,
+  fetchUserWishlist,
+  toggleUserWishlistItem,
+  fetchUserSavedDesigns,
+  saveUserCustomDesign,
+  deleteUserSavedDesign,
+  fetchBuyerOrders,
+  fetchArtisanOrders,
+  fetchBuyerCustomRequests,
+  fetchArtisanCustomRequests,
+  createCustomOrderRequest,
+} from './lib/supabaseData';
 import { computeDesignConfigKey } from './utils/designConfigKey';
 import {
   buildStudioDesignFromSearchQuery,
@@ -328,13 +347,22 @@ export default function App() {
   useEffect(() => {
     const fetchState = async () => {
       try {
-        const res = await fetch('/api/state');
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.artisans)) setArtisans(data.artisans);
-          if (Array.isArray(data.products)) setProducts(data.products);
-          if (Array.isArray(data.orders)) setOrders(data.orders);
-          if (Array.isArray(data.customRequests)) setCustomRequests(data.customRequests);
+        if (isSupabaseConfigured) {
+          const [loadedArtisans, loadedProducts] = await Promise.all([
+            fetchArtisans(),
+            fetchProducts(),
+          ]);
+          setArtisans(loadedArtisans);
+          setProducts(loadedProducts);
+        } else {
+          const res = await fetch('/api/state');
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.artisans)) setArtisans(data.artisans);
+            if (Array.isArray(data.products)) setProducts(data.products);
+            if (Array.isArray(data.orders)) setOrders(data.orders);
+            if (Array.isArray(data.customRequests)) setCustomRequests(data.customRequests);
+          }
         }
       } catch {
         // Seed data remains active if backend offline
@@ -470,6 +498,12 @@ export default function App() {
           )
         : [...prev, { product, quantity: 1, customNote }];
       writeCartForUser(currentUser, next);
+      if (isSupabaseConfigured && currentUser && !currentUser.id.startsWith('usr-demo-')) {
+        const item = next.find((i) => i.product.id === product.id);
+        if (item) {
+          saveUserCartItem(currentUser.id, product.id, item.quantity, item.customNote).catch(() => {});
+        }
+      }
       return next;
     });
     return true;
@@ -485,6 +519,14 @@ export default function App() {
         )
         .filter((item) => item.quantity > 0);
       writeCartForUser(currentUser, next);
+      if (isSupabaseConfigured && currentUser && !currentUser.id.startsWith('usr-demo-')) {
+        const item = next.find((i) => i.product.id === productId);
+        if (item) {
+          saveUserCartItem(currentUser.id, productId, item.quantity, item.customNote).catch(() => {});
+        } else {
+          removeUserCartItem(currentUser.id, productId).catch(() => {});
+        }
+      }
       return next;
     });
   };
@@ -493,6 +535,9 @@ export default function App() {
     setCart((prev) => {
       const next = prev.filter((item) => item.product.id !== productId);
       writeCartForUser(currentUser, next);
+      if (isSupabaseConfigured && currentUser && !currentUser.id.startsWith('usr-demo-')) {
+        removeUserCartItem(currentUser.id, productId).catch(() => {});
+      }
       return next;
     });
   };
@@ -707,6 +752,9 @@ export default function App() {
       clearGuestCartStorage();
     } else {
       writeCartForUser(currentUser, []);
+      if (isSupabaseConfigured && !currentUser.id.startsWith('usr-demo-')) {
+        clearUserCart(currentUser.id).catch(() => {});
+      }
     }
     return order;
   };
@@ -729,6 +777,43 @@ export default function App() {
     createOrderNow: boolean;
     paymentMethod: PaymentMethod;
   }) => {
+    // If Supabase is configured and user is signed in as a real user, and not creating instant order:
+    if (
+      isSupabaseConfigured &&
+      currentUser &&
+      !currentUser.id.startsWith('usr-demo-') &&
+      !payload.createOrderNow
+    ) {
+      try {
+        const res = await createCustomOrderRequest(
+          {
+            buyerName: payload.buyerName,
+            buyerEmail: payload.buyerEmail,
+            buyerPhone: payload.buyerPhone,
+            shippingAddress: payload.shippingAddress,
+            city: payload.city,
+            pincode: payload.pincode,
+            artisanId: payload.artisanId,
+            title: payload.title,
+            category: payload.category,
+            prompt: payload.prompt,
+            customNotes: payload.customNotes,
+            dimensionsText: payload.dimensionsText,
+            estimatedPriceINR: payload.estimatedPriceINR,
+            threeDConfig: payload.threeDConfig,
+            createOrderNow: false,
+          },
+          currentUser.id,
+        );
+        if (res.customRequest) {
+          setCustomRequests((prev) => [res.customRequest!, ...prev]);
+          return { orderId: res.orderId };
+        }
+      } catch (err) {
+        console.warn('[CraftMitra] Error submitting custom request to Supabase, falling back to server:', err);
+      }
+    }
+
     const res = await fetch('/api/custom-requests', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -928,6 +1013,10 @@ export default function App() {
     writeUserWishlist(activeUser, nextIds);
     setWishlistItems(nextIds);
     showToast(alreadySaved ? 'Removed from Wishlist' : 'Added to Wishlist');
+
+    if (isSupabaseConfigured && !activeUser.id.startsWith('usr-demo-')) {
+      toggleUserWishlistItem(activeUser.id, product.id, !alreadySaved).catch(() => {});
+    }
   };
 
   const handleRemoveWishlistItem = (productId: string) => {
@@ -937,6 +1026,10 @@ export default function App() {
     writeUserWishlist(currentUser, nextIds);
     setWishlistItems(nextIds);
     showToast('Removed from Wishlist');
+
+    if (isSupabaseConfigured && !currentUser.id.startsWith('usr-demo-')) {
+      toggleUserWishlistItem(currentUser.id, productId, false).catch(() => {});
+    }
   };
 
   const handleMoveWishlistToCart = (product: Product) => {
@@ -946,6 +1039,9 @@ export default function App() {
       const nextIds = existing.filter((id) => id !== product.id);
       writeUserWishlist(currentUser, nextIds);
       setWishlistItems(nextIds);
+      if (isSupabaseConfigured && !currentUser.id.startsWith('usr-demo-')) {
+        toggleUserWishlistItem(currentUser.id, product.id, false).catch(() => {});
+      }
     }
     showToast('Moved to Cart');
   };
@@ -966,10 +1062,14 @@ export default function App() {
     const alreadySaved = existing.some((d) => d.configKey === design.configKey);
 
     if (alreadySaved && !sessionOverride) {
+      const removed = existing.find((d) => d.configKey === design.configKey);
       const next = existing.filter((d) => d.configKey !== design.configKey);
       writeUserSavedDesigns(activeUser, next);
       setSavedDesigns(next);
       showToast('Removed from Saved Designs');
+      if (removed && isSupabaseConfigured && !activeUser.id.startsWith('usr-demo-')) {
+        deleteUserSavedDesign(activeUser.id, removed.id).catch(() => {});
+      }
       return;
     }
 
@@ -988,6 +1088,9 @@ export default function App() {
     writeUserSavedDesigns(activeUser, next);
     setSavedDesigns(next);
     showToast('Design Saved!');
+    if (isSupabaseConfigured && !activeUser.id.startsWith('usr-demo-')) {
+      saveUserCustomDesign(activeUser.id, created).catch(() => {});
+    }
   };
 
   const handleRemoveSavedDesign = (designId: string) => {
@@ -997,6 +1100,9 @@ export default function App() {
     writeUserSavedDesigns(currentUser, next);
     setSavedDesigns(next);
     showToast('Saved design deleted');
+    if (isSupabaseConfigured && !currentUser.id.startsWith('usr-demo-')) {
+      deleteUserSavedDesign(currentUser.id, designId).catch(() => {});
+    }
   };
 
   const handleLoadDesignInStudio = (design: SavedCustomDesign) => {
@@ -1012,12 +1118,12 @@ export default function App() {
     );
   };
 
-  const activateCartForSession = (
+  const activateCartForSession = async (
     prevUser: UserSession | null,
     nextSession: UserSession,
   ) => {
     const rawAccountItems = readCartForUser(nextSession);
-    const accountItems = rawAccountItems.filter(
+    let accountItems = rawAccountItems.filter(
       (item) => !isOwnStudioListing(item.product, nextSession),
     );
     if (accountItems.length !== rawAccountItems.length) {
@@ -1030,12 +1136,45 @@ export default function App() {
       );
       clearGuestCartStorage();
       if (guestItems.length > 0) {
-        const merged = mergeCartItems(accountItems, guestItems);
-        writeCartForUser(nextSession, merged);
-        setCart(merged);
-        return;
+        accountItems = mergeCartItems(accountItems, guestItems);
+        writeCartForUser(nextSession, accountItems);
       }
     }
+
+    if (isSupabaseConfigured && !nextSession.id.startsWith('usr-demo-')) {
+      try {
+        const remoteCart = await fetchUserCart(nextSession.id);
+        const validRemoteCart = remoteCart.filter(
+          (item) => !isOwnStudioListing(item.product, nextSession),
+        );
+        if (validRemoteCart.length > 0) {
+          const merged = mergeCartItems(validRemoteCart, accountItems);
+          writeCartForUser(nextSession, merged);
+          setCart(merged);
+          merged.forEach((item) => {
+            saveUserCartItem(
+              nextSession.id,
+              item.product.id,
+              item.quantity,
+              item.customNote,
+            ).catch(() => {});
+          });
+          return;
+        } else if (accountItems.length > 0) {
+          accountItems.forEach((item) => {
+            saveUserCartItem(
+              nextSession.id,
+              item.product.id,
+              item.quantity,
+              item.customNote,
+            ).catch(() => {});
+          });
+        }
+      } catch (err) {
+        console.warn('[CraftMitra Data] Error syncing remote cart on login:', err);
+      }
+    }
+
     setCart(accountItems);
   };
 
@@ -1043,12 +1182,61 @@ export default function App() {
   const handleLoginSuccess = (session: UserSession) => {
     activateCartForSession(currentUser, session);
     setCurrentUser(session);
-    setWishlistItems(readUserWishlist(session));
-    setSavedDesigns(readUserSavedDesigns(session));
     setUpgradeToArtisan(false);
     setProfileMenuOpen(false);
     setAuthModalOpen(false);
     setAuthGatePrompt(null);
+
+    // Sync wishlist & saved designs with safe remote merge
+    const localWishlist = readUserWishlist(session);
+    const localDesigns = readUserSavedDesigns(session);
+    setWishlistItems(localWishlist);
+    setSavedDesigns(localDesigns);
+
+    if (isSupabaseConfigured && !session.id.startsWith('usr-demo-')) {
+      fetchUserWishlist(session.id)
+        .then((remoteWishlist) => {
+          const mergedWishlist = Array.from(new Set([...remoteWishlist, ...localWishlist]));
+          writeUserWishlist(session, mergedWishlist);
+          setWishlistItems(mergedWishlist);
+          const toAdd = localWishlist.filter((id) => !remoteWishlist.includes(id));
+          toAdd.forEach((id) => toggleUserWishlistItem(session.id, id, true).catch(() => {}));
+        })
+        .catch(() => {});
+
+      fetchUserSavedDesigns(session.id)
+        .then((remoteDesigns) => {
+          const designMap = new Map<string, SavedCustomDesign>();
+          remoteDesigns.forEach((d) => designMap.set(d.configKey, d));
+          localDesigns.forEach((d) => {
+            if (!designMap.has(d.configKey)) {
+              designMap.set(d.configKey, d);
+              saveUserCustomDesign(session.id, d).catch(() => {});
+            }
+          });
+          const mergedDesigns = Array.from(designMap.values());
+          writeUserSavedDesigns(session, mergedDesigns);
+          setSavedDesigns(mergedDesigns);
+        })
+        .catch(() => {});
+
+      // Fetch role-appropriate orders & custom requests from Supabase
+      if (session.hasSellerAccess && session.artisanId && session.activeMode === 'artisan') {
+        fetchArtisanOrders(session.artisanId)
+          .then((artisanOrders) => setOrders(artisanOrders))
+          .catch(() => {});
+        fetchArtisanCustomRequests(session.artisanId)
+          .then((artisanReqs) => setCustomRequests(artisanReqs))
+          .catch(() => {});
+      } else {
+        fetchBuyerOrders(session.id)
+          .then((buyerOrders) => setOrders(buyerOrders))
+          .catch(() => {});
+        fetchBuyerCustomRequests(session.id)
+          .then((buyerReqs) => setCustomRequests(buyerReqs))
+          .catch(() => {});
+      }
+    }
 
     const pendingAction = pendingAuthActionRef.current;
     pendingAuthActionRef.current = null;
@@ -1064,8 +1252,7 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
-    supabaseSignOut();
+  const resetLocalUserState = () => {
     setCurrentUser(null);
     setCart([]);
     clearGuestCartStorage();
@@ -1073,6 +1260,8 @@ export default function App() {
     setWishlistItems([]);
     setSavedDesigns([]);
     setSavedDesignsOpen(false);
+    setOrders(SEED_ORDERS);
+    setCustomRequests(SEED_CUSTOM_REQUESTS);
     setUpgradeToArtisan(false);
     setProfileMenuOpen(false);
     pendingAuthActionRef.current = null;
@@ -1081,18 +1270,16 @@ export default function App() {
     }
   };
 
+  const handleLogout = () => {
+    supabaseSignOut();
+    resetLocalUserState();
+  };
+
   // Supabase Auth Hydration & Real-time Session Listener
   useEffect(() => {
     let isMounted = true;
 
-    // 1. Restore persisted Supabase session on initial mount
-    hydrateUserSession().then((session) => {
-      if (isMounted && session) {
-        handleLoginSuccess(session);
-      }
-    });
-
-    // 2. Subscribe to auth changes (sign-in, token refresh, sign-out)
+    // subscribeToAuthChanges receives INITIAL_SESSION automatically from Supabase on mount
     const { unsubscribe } = subscribeToAuthChanges((session) => {
       if (!isMounted) return;
       if (session) {
@@ -1101,7 +1288,7 @@ export default function App() {
         // If logged out from Supabase (and not currently running a local demo session), reset
         setCurrentUser((prev) => {
           if (prev && !prev.id.startsWith('usr-demo-')) {
-            handleLogout();
+            resetLocalUserState();
             return null;
           }
           return prev;
