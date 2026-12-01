@@ -35,6 +35,8 @@ import {
 import { isSupabaseConfigured } from './lib/supabase';
 import {
   fetchArtisans,
+  fetchArtisanByOwner,
+  fetchArtisanProducts,
   fetchProducts,
   fetchUserCart,
   saveUserCartItem,
@@ -47,9 +49,14 @@ import {
   deleteUserSavedDesign,
   fetchBuyerOrders,
   fetchArtisanOrders,
+  createOrder,
+  updateOrderStatus,
   fetchBuyerCustomRequests,
   fetchArtisanCustomRequests,
   createCustomOrderRequest,
+  updateCustomRequestStatus,
+  createArtisanProduct,
+  updateArtisanProduct,
 } from './lib/supabaseData';
 import { computeDesignConfigKey } from './utils/designConfigKey';
 import {
@@ -201,6 +208,27 @@ function clearGuestCartStorage() {
   }
 }
 
+const DEMO_ORDERS_STORAGE_KEY = 'craftmitra_demo_orders_fallback';
+
+function readDemoOrdersFallback(): Order[] | null {
+  try {
+    const raw = window.localStorage.getItem(DEMO_ORDERS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as Order[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDemoOrdersFallback(ordersList: Order[]) {
+  try {
+    window.localStorage.setItem(DEMO_ORDERS_STORAGE_KEY, JSON.stringify(ordersList));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 function mergeCartItems(baseItems: CartItem[], incomingItems: CartItem[]): CartItem[] {
   if (incomingItems.length === 0) return baseItems;
   const merged = [...baseItems];
@@ -225,6 +253,10 @@ function isOwnStudioListing(product: Product, session: UserSession | null): bool
       session.artisanId &&
       product.artisanId === session.artisanId,
   );
+}
+
+function isAuthenticatedSupabaseUser(session: UserSession | null): session is UserSession {
+  return Boolean(isSupabaseConfigured && session && !session.id.startsWith('usr-demo-'));
 }
 
 export default function App() {
@@ -344,6 +376,33 @@ export default function App() {
     }, 2600);
   };
 
+  const refreshDemoState = async () => {
+    try {
+      const res = await fetch('/api/state');
+      if (res.ok) {
+        const data = await res.json();
+        if (!isSupabaseConfigured) {
+          if (Array.isArray(data.artisans)) setArtisans(data.artisans);
+          if (Array.isArray(data.products)) setProducts(data.products);
+        }
+        if (Array.isArray(data.orders)) {
+          setOrders(data.orders);
+          writeDemoOrdersFallback(data.orders);
+        }
+        if (Array.isArray(data.customRequests)) {
+          setCustomRequests(data.customRequests);
+        }
+        return;
+      }
+    } catch {
+      // Fallback below if Express server is offline
+    }
+    const fallbackOrders = readDemoOrdersFallback();
+    if (fallbackOrders && fallbackOrders.length > 0) {
+      setOrders(fallbackOrders);
+    }
+  };
+
   useEffect(() => {
     const fetchState = async () => {
       try {
@@ -355,14 +414,7 @@ export default function App() {
           setArtisans(loadedArtisans);
           setProducts(loadedProducts);
         } else {
-          const res = await fetch('/api/state');
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data.artisans)) setArtisans(data.artisans);
-            if (Array.isArray(data.products)) setProducts(data.products);
-            if (Array.isArray(data.orders)) setOrders(data.orders);
-            if (Array.isArray(data.customRequests)) setCustomRequests(data.customRequests);
-          }
+          await refreshDemoState();
         }
       } catch {
         // Seed data remains active if backend offline
@@ -721,26 +773,81 @@ export default function App() {
     pincode: string;
     paymentMethod: PaymentMethod;
     paymentDetail?: string;
+    paymentReference?: string;
+    idempotencyKey?: string;
   }): Promise<Order> => {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...payload,
-        items: cart.map((c) => ({
-          productId: c.product.id,
-          title: c.product.title,
-          priceINR: c.product.priceINR,
-          quantity: c.quantity,
-          artisanId: c.product.artisanId,
-          customNote: c.customNote,
-        })),
-      }),
+    if (cart.length === 0) {
+      throw new Error('Your shopping bag is empty.');
+    }
+
+    const orderItemsPayload = cart.map((c) => {
+      const maker = artisans.find((a) => a.id === c.product.artisanId);
+      return {
+        productId: c.product.id,
+        title: c.product.title,
+        priceINR: c.product.priceINR,
+        quantity: c.quantity,
+        artisanId: c.product.artisanId,
+        artisanName: maker?.name,
+        workshopName: maker?.workshopName,
+        customNote: c.customNote,
+      };
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Could not place order.');
-    const order = data as Order;
-    setOrders((prev) => [order, ...prev]);
+
+    let order: Order;
+
+    if (isAuthenticatedSupabaseUser(currentUser)) {
+      const { order: createdOrder, error } = await createOrder(
+        {
+          ...payload,
+          items: orderItemsPayload,
+        },
+        currentUser.id,
+      );
+
+      if (error || !createdOrder) {
+        throw new Error(error || 'Could not place order in Supabase.');
+      }
+      order = createdOrder;
+
+      setCurrentUser((prev) =>
+        prev && prev.id === currentUser.id
+          ? {
+              ...prev,
+              phone: payload.buyerPhone,
+              defaultAddress: payload.shippingAddress,
+              defaultCity: payload.city,
+              defaultPincode: payload.pincode,
+            }
+          : prev,
+      );
+    } else {
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          items: orderItemsPayload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not place order.');
+
+      const isCod = payload.paymentMethod === 'Cash on Delivery';
+      order = {
+        ...(data as Order),
+        paymentStatus: isCod ? 'COD Pending' : 'Simulated Paid',
+        paymentReference: (data as Order).paymentReference || payload.paymentReference,
+      };
+    }
+
+    setOrders((prev) => {
+      const nextOrders = [order, ...prev.filter((existing) => existing.id !== order.id)];
+      if (!isAuthenticatedSupabaseUser(currentUser)) {
+        writeDemoOrdersFallback(nextOrders);
+      }
+      return nextOrders;
+    });
     setProducts((prev) =>
       prev.map((p) => {
         const bought = cart.find((c) => c.product.id === p.id);
@@ -756,6 +863,11 @@ export default function App() {
         clearUserCart(currentUser.id).catch(() => {});
       }
     }
+    showToast(
+      order.paymentStatus === 'COD Pending'
+        ? `Order ${order.id} confirmed (COD)`
+        : `Simulated payment successful — Order ${order.id}`,
+    );
     return order;
   };
 
@@ -848,6 +960,34 @@ export default function App() {
   };
 
   const handleUploadProduct = async (payload: Partial<Product>): Promise<Product> => {
+    if (!currentUser?.hasSellerAccess) {
+      throw new Error('Artisan seller access is required to publish crafts.');
+    }
+
+    if (isAuthenticatedSupabaseUser(currentUser)) {
+      const targetArtisanId = currentUser.artisanId;
+      if (!targetArtisanId) {
+        throw new Error(
+          'Your artisan workshop profile is not linked yet. Please complete workshop registration or apply the Supabase schema.',
+        );
+      }
+
+      const { product: created, error } = await createArtisanProduct({
+        ...payload,
+        artisanId: targetArtisanId,
+      });
+
+      if (error || !created) {
+        const message = error || 'Failed to publish craft listing to Supabase.';
+        showToast(message);
+        throw new Error(message);
+      }
+
+      setProducts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      showToast('Craft listing published to marketplace');
+      return created;
+    }
+
     const res = await fetch('/api/products', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -861,15 +1001,51 @@ export default function App() {
   };
 
   const handleUpdateProduct = async (id: string, updates: Partial<Product>) => {
+    if (!currentUser?.hasSellerAccess) {
+      throw new Error('Artisan seller access is required to update crafts.');
+    }
+
+    if (isAuthenticatedSupabaseUser(currentUser)) {
+      const targetArtisanId = currentUser.artisanId;
+      if (!targetArtisanId) {
+        throw new Error('No artisan workshop is linked to your account.');
+      }
+
+      const existing = products.find((p) => p.id === id);
+      if (existing && existing.artisanId !== targetArtisanId) {
+        const msg = 'Unauthorized: You cannot edit listings belonging to another artisan.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+
+      const { product: updated, error } = await updateArtisanProduct(
+        id,
+        updates,
+        targetArtisanId,
+      );
+
+      if (error || !updated) {
+        const message = error || 'Failed to update craft listing.';
+        showToast(message);
+        throw new Error(message);
+      }
+
+      setProducts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+      showToast('Craft listing updated');
+      return;
+    }
+
     const res = await fetch(`/api/products/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(updates),
     });
-    if (res.ok) {
-      const updated = (await res.json()) as Product;
-      setProducts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Failed to update product.');
     }
+    const updated = (await res.json()) as Product;
+    setProducts((prev) => prev.map((p) => (p.id === id ? updated : p)));
   };
 
   const handleUpdateOrderStatus = async (
@@ -877,15 +1053,51 @@ export default function App() {
     status: OrderStatus,
     artisanNote: string,
   ) => {
+    if (!currentUser?.hasSellerAccess) {
+      throw new Error('Artisan seller access is required to update orders.');
+    }
+
+    if (isAuthenticatedSupabaseUser(currentUser)) {
+      const targetArtisanId = currentUser.artisanId;
+      if (!targetArtisanId) {
+        throw new Error('No artisan workshop is linked to your account.');
+      }
+
+      const existingOrder = orders.find((o) => o.id === id);
+      if (existingOrder && !existingOrder.items.some((item) => item.artisanId === targetArtisanId)) {
+        const msg = 'Unauthorized: You cannot update orders belonging to another seller.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+
+      const { order: updated, error } = await updateOrderStatus(
+        id,
+        { status, artisanNote },
+        targetArtisanId,
+      );
+
+      if (error || !updated) {
+        const message = error || 'Failed to update order status.';
+        showToast(message);
+        throw new Error(message);
+      }
+
+      setOrders((prev) => prev.map((o) => (o.id === id ? updated : o)));
+      showToast('Order status updated');
+      return;
+    }
+
     const res = await fetch(`/api/orders/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status, artisanNote }),
     });
-    if (res.ok) {
-      const updated = (await res.json()) as Order;
-      setOrders((prev) => prev.map((o) => (o.id === id ? updated : o)));
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Failed to update order.');
     }
+    const updated = (await res.json()) as Order;
+    setOrders((prev) => prev.map((o) => (o.id === id ? updated : o)));
   };
 
   const handleUpdateCustomRequest = async (
@@ -893,15 +1105,52 @@ export default function App() {
     status: CustomOrderRequest['status'],
     estimatedPriceINR: number,
   ) => {
+    if (!currentUser?.hasSellerAccess) {
+      throw new Error('Artisan seller access is required to update custom requests.');
+    }
+
+    if (isAuthenticatedSupabaseUser(currentUser)) {
+      const targetArtisanId = currentUser.artisanId;
+      if (!targetArtisanId) {
+        throw new Error('No artisan workshop is linked to your account.');
+      }
+
+      const existingReq = customRequests.find((r) => r.id === id);
+      if (existingReq && existingReq.artisanId !== targetArtisanId) {
+        const msg = 'Unauthorized: You cannot update custom requests for another workshop.';
+        showToast(msg);
+        throw new Error(msg);
+      }
+
+      const { customRequest: updated, error } = await updateCustomRequestStatus(
+        id,
+        status,
+        estimatedPriceINR,
+        targetArtisanId,
+      );
+
+      if (error || !updated) {
+        const message = error || 'Failed to update custom request.';
+        showToast(message);
+        throw new Error(message);
+      }
+
+      setCustomRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
+      showToast('Custom request updated');
+      return;
+    }
+
     const res = await fetch(`/api/custom-requests/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status, estimatedPriceINR }),
     });
-    if (res.ok) {
-      const updated = (await res.json()) as CustomOrderRequest;
-      setCustomRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Failed to update custom request.');
     }
+    const updated = (await res.json()) as CustomOrderRequest;
+    setCustomRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
   };
 
   const getInitials = (fullName: string) => {
@@ -1178,6 +1427,56 @@ export default function App() {
     setCart(accountItems);
   };
 
+  const loadSellerWorkspaceData = async (session: UserSession) => {
+    if (!isAuthenticatedSupabaseUser(session) || !session.hasSellerAccess) {
+      return;
+    }
+
+    try {
+      const ownerArtisan = await fetchArtisanByOwner(session.id);
+      const resolvedArtisanId = ownerArtisan?.id || session.artisanId;
+
+      if (ownerArtisan) {
+        setArtisans((prev) => {
+          const exists = prev.some((a) => a.id === ownerArtisan.id);
+          return exists
+            ? prev.map((a) => (a.id === ownerArtisan.id ? ownerArtisan : a))
+            : [ownerArtisan, ...prev];
+        });
+
+        if (session.artisanId !== ownerArtisan.id) {
+          setCurrentUser((prev) =>
+            prev && prev.id === session.id ? { ...prev, artisanId: ownerArtisan.id } : prev,
+          );
+        }
+      }
+
+      if (!resolvedArtisanId) {
+        setOrders([]);
+        setCustomRequests([]);
+        return;
+      }
+
+      const [sellerProductRes, artisanOrders, artisanReqs] = await Promise.all([
+        fetchArtisanProducts(resolvedArtisanId),
+        fetchArtisanOrders(resolvedArtisanId),
+        fetchArtisanCustomRequests(resolvedArtisanId),
+      ]);
+
+      if (sellerProductRes.fromSupabase) {
+        setProducts((prev) => [
+          ...sellerProductRes.products,
+          ...prev.filter((p) => p.artisanId !== resolvedArtisanId),
+        ]);
+      }
+
+      setOrders(artisanOrders);
+      setCustomRequests(artisanReqs);
+    } catch (err) {
+      console.warn('[CraftMitra Data] Error loading seller workspace data:', err);
+    }
+  };
+
   // Unified role-based auth handlers
   const handleLoginSuccess = (session: UserSession) => {
     activateCartForSession(currentUser, session);
@@ -1220,14 +1519,9 @@ export default function App() {
         })
         .catch(() => {});
 
-      // Fetch role-appropriate orders & custom requests from Supabase
-      if (session.hasSellerAccess && session.artisanId && session.activeMode === 'artisan') {
-        fetchArtisanOrders(session.artisanId)
-          .then((artisanOrders) => setOrders(artisanOrders))
-          .catch(() => {});
-        fetchArtisanCustomRequests(session.artisanId)
-          .then((artisanReqs) => setCustomRequests(artisanReqs))
-          .catch(() => {});
+      // Fetch role-appropriate orders, products, & custom requests from Supabase
+      if (session.hasSellerAccess && session.activeMode === 'artisan') {
+        void loadSellerWorkspaceData(session);
       } else {
         fetchBuyerOrders(session.id)
           .then((buyerOrders) => setOrders(buyerOrders))
@@ -1236,6 +1530,9 @@ export default function App() {
           .then((buyerReqs) => setCustomRequests(buyerReqs))
           .catch(() => {});
       }
+    } else {
+      // Reload persisted demo/local orders & requests so logout/login preserves order history
+      void refreshDemoState();
     }
 
     const pendingAction = pendingAuthActionRef.current;
@@ -1302,6 +1599,17 @@ export default function App() {
     };
   }, []);
 
+  // Refresh authenticated seller workspace data whenever entering the Artisan Dashboard
+  useEffect(() => {
+    if (
+      activePage === 'artisan-dashboard' &&
+      isAuthenticatedSupabaseUser(currentUser) &&
+      currentUser.hasSellerAccess
+    ) {
+      void loadSellerWorkspaceData(currentUser);
+    }
+  }, [activePage, currentUser?.id, currentUser?.artisanId, currentUser?.hasSellerAccess]);
+
   // Quick Demo Switcher toggle (bottom-right badge)
   const isCurrentlyArtisanView =
     activePage === 'artisan-dashboard' ||
@@ -1323,6 +1631,7 @@ export default function App() {
       setCurrentUser(nextSession);
       setWishlistItems(readUserWishlist(nextSession));
       setSavedDesigns(readUserSavedDesigns(nextSession));
+      void refreshDemoState();
       navigateTo('home');
     } else {
       const demoArtisan = artisans[0];
@@ -1339,6 +1648,7 @@ export default function App() {
       setCurrentUser(nextSession);
       setWishlistItems(readUserWishlist(nextSession));
       setSavedDesigns(readUserSavedDesigns(nextSession));
+      void refreshDemoState();
       navigateTo('artisan-dashboard');
     }
   };
@@ -1885,6 +2195,7 @@ export default function App() {
             orders={orders}
             customRequests={customRequests}
             loggedInArtisanId={currentUser.artisanId}
+            isAuthenticatedSeller={isAuthenticatedSupabaseUser(currentUser)}
             onUploadProduct={handleUploadProduct}
             onUpdateProduct={handleUpdateProduct}
             onUpdateOrderStatus={handleUpdateOrderStatus}

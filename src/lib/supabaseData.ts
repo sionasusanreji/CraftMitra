@@ -52,7 +52,7 @@ export function mapProductRow(row: any): Product {
     category: row.category as CraftCategory,
     priceINR: Number(row.price_inr) || 0,
     artisanId: row.artisan_id,
-    stock: Number(row.stock) ?? 0,
+    stock: Number(row.stock ?? 0),
     customizable: Boolean(row.customizable),
     isTrashToArt: Boolean(row.is_trash_to_art),
     dimensions: row.dimensions || '',
@@ -96,7 +96,8 @@ export function mapOrderRow(row: any, items: any[] = []): Order {
     pincode: row.pincode,
     paymentMethod: row.payment_method,
     paymentDetail: row.payment_detail || undefined,
-    paymentStatus: row.payment_status || 'Paid',
+    paymentReference: row.payment_reference || undefined,
+    paymentStatus: row.payment_status || 'Simulated Paid',
     status: row.status as OrderStatus,
     subtotalINR: Number(row.subtotal_inr) || 0,
     shippingINR: Number(row.shipping_inr) || 0,
@@ -111,6 +112,8 @@ export function mapOrderRow(row: any, items: any[] = []): Order {
       priceINR: Number(i.price_inr ?? i.priceINR) || 0,
       quantity: Number(i.quantity) || 1,
       artisanId: i.artisan_id || i.artisanId,
+      artisanName: i.artisans?.name || i.artisanName || undefined,
+      workshopName: i.artisans?.workshop_name || i.workshopName || undefined,
       customNote: i.custom_note || i.customNote || undefined,
       threeDConfig: i.three_d_config || i.threeDConfig || undefined,
     })),
@@ -453,7 +456,7 @@ export async function fetchBuyerOrders(buyerUserId: string): Promise<Order[]> {
   try {
     const { data: ordersData, error: ordersErr } = await supabase
       .from('orders')
-      .select('*, order_items (*)')
+      .select('*, order_items (*, artisans (name, workshop_name))')
       .eq('buyer_user_id', buyerUserId)
       .order('created_at', { ascending: false });
 
@@ -470,30 +473,74 @@ export async function fetchBuyerOrders(buyerUserId: string): Promise<Order[]> {
 }
 
 /**
- * Creates an order directly in Supabase with verified product pricing.
+ * Generates a unique demo payment transaction / reference ID.
+ */
+export function generateDemoPaymentReference(paymentMethod: Order['paymentMethod']): string {
+  const prefix = paymentMethod === 'Cash on Delivery' ? 'COD-REF' : 'SIM-TXN';
+  const timeCode = Date.now().toString(36).toUpperCase().slice(-6);
+  const rand = Math.floor(1000 + Math.random() * 8999);
+  return `${prefix}-${timeCode}-${rand}`;
+}
+
+/**
+ * Persists the buyer's default shipping details onto their profile row.
+ */
+export async function saveUserDefaultAddress(
+  userId: string,
+  details: {
+    phone?: string;
+    shippingAddress?: string;
+    city?: string;
+    pincode?: string;
+  },
+): Promise<boolean> {
+  if (!supabase || !isSupabaseConfigured || !userId) return false;
+
+  try {
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        phone: details.phone || null,
+        default_address: details.shippingAddress || null,
+        default_city: details.city || null,
+        default_pincode: details.pincode || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Creates an order atomically in Supabase via `create_order_with_items` RPC
+ * with server-verified pricing, stock checks, and idempotency protection.
  */
 export async function createOrder(
-  payload: Partial<Order> & { items: OrderItem[] },
+  payload: Partial<Order> & { items: OrderItem[]; idempotencyKey?: string },
   buyerUserId?: string,
 ): Promise<{ order: Order | null; error: string | null }> {
   if (!payload.buyerName || !payload.shippingAddress || !payload.items || payload.items.length === 0) {
     return { order: null, error: 'Buyer name, address, and items are required.' };
   }
 
-  // 1. Calculate pricing server-side/safely
+  // Client-side preview calculation (overridden by PostgreSQL RPC when Supabase is active)
   const subtotalINR = payload.items.reduce((acc, i) => acc + i.priceINR * i.quantity, 0);
   const shippingINR = subtotalINR >= 2500 ? 0 : 180;
   const totalINR = subtotalINR + shippingINR;
-  const isCod = payload.paymentMethod === 'Cash on Delivery';
+  const paymentMethod = payload.paymentMethod || 'UPI';
+  const isCod = paymentMethod === 'Cash on Delivery';
 
   const deliveryDate = new Date();
   deliveryDate.setDate(deliveryDate.getDate() + (payload.isCustomOrder ? 14 : 7));
 
   const orderId = `CM-2026-${Math.floor(1000 + Math.random() * 8999)}`;
   const trackingCode = `IND-CRAFT-${Math.floor(10000 + Math.random() * 89999)}`;
+  const paymentReference = payload.paymentReference || generateDemoPaymentReference(paymentMethod);
   const artisanNote = isCod
-    ? 'Order received by workshop. Preparing materials for dispatch.'
-    : 'Online payment verified. Artisan workshop notified to begin preparation.';
+    ? 'COD order received by workshop. Preparing materials for dispatch.'
+    : 'Simulated online payment confirmed. Artisan workshop notified to begin preparation.';
 
   const newOrder: Order = {
     id: orderId,
@@ -504,9 +551,10 @@ export async function createOrder(
     shippingAddress: payload.shippingAddress.trim(),
     city: payload.city?.trim() || 'Jaipur',
     pincode: payload.pincode?.trim() || '302001',
-    paymentMethod: payload.paymentMethod || 'UPI',
+    paymentMethod,
     paymentDetail: payload.paymentDetail?.trim() || undefined,
-    paymentStatus: isCod ? 'COD Pending' : 'Paid',
+    paymentReference,
+    paymentStatus: isCod ? 'COD Pending' : 'Simulated Paid',
     status: isCod ? 'Placed' : 'Paid',
     items: payload.items,
     subtotalINR,
@@ -524,10 +572,20 @@ export async function createOrder(
   }
 
   try {
-    // 2. Insert into orders table
-    const { error: orderErr } = await supabase.from('orders').insert({
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabase.auth.getUser();
+
+    if (authErr || !user) {
+      return { order: null, error: 'Please sign in to place your order.' };
+    }
+
+    const effectiveBuyerId = buyerUserId || user.id;
+
+    const rpcOrderPayload = {
       id: orderId,
-      buyer_user_id: buyerUserId || null,
+      buyer_user_id: effectiveBuyerId,
       buyer_name: newOrder.buyerName,
       buyer_email: newOrder.buyerEmail,
       buyer_phone: newOrder.buyerPhone,
@@ -536,60 +594,74 @@ export async function createOrder(
       pincode: newOrder.pincode,
       payment_method: newOrder.paymentMethod,
       payment_detail: newOrder.paymentDetail || null,
+      payment_reference: paymentReference,
+      idempotency_key: payload.idempotencyKey || null,
       payment_status: newOrder.paymentStatus,
       status: newOrder.status,
-      subtotal_inr: subtotalINR,
-      shipping_inr: shippingINR,
-      total_inr: totalINR,
       tracking_code: trackingCode,
       artisan_note: artisanNote,
       estimated_delivery: newOrder.estimatedDelivery,
       is_custom_order: newOrder.isCustomOrder,
-    });
+    };
 
-    if (orderErr) {
-      console.warn('[CraftMitra Data] Error inserting order in Supabase:', orderErr.message);
-      return { order: null, error: orderErr.message };
-    }
-
-    // 3. Insert items into order_items table
-    const orderItemsPayload = payload.items.map((item) => ({
-      order_id: orderId,
-      product_id: item.productId.startsWith('REQ-') ? null : item.productId,
-      artisan_id: item.artisanId,
+    const rpcItemsPayload = payload.items.map((item) => ({
+      productId: item.productId,
       title: item.title,
-      price_inr: item.priceINR,
+      priceINR: item.priceINR,
       quantity: item.quantity,
-      custom_note: item.customNote || null,
-      three_d_config: item.threeDConfig || null,
+      artisanId: item.artisanId,
+      customNote: item.customNote || null,
+      threeDConfig: item.threeDConfig || null,
     }));
 
-    const { error: itemsErr } = await supabase.from('order_items').insert(orderItemsPayload);
-    if (itemsErr) {
-      console.warn('[CraftMitra Data] Error inserting order items:', itemsErr.message);
-    }
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('create_order_with_items', {
+      _order: rpcOrderPayload,
+      _items: rpcItemsPayload,
+    });
 
-    // 4. Decrement inventory stock on products table
-    for (const item of payload.items) {
-      if (!item.productId.startsWith('REQ-')) {
-        const { data: prod } = await supabase
-          .from('products')
-          .select('stock')
-          .eq('id', item.productId)
-          .maybeSingle();
+    if (rpcErr) {
+      console.warn('[CraftMitra Data] Order RPC error:', rpcErr.message);
+      const isMissingMigration =
+        rpcErr.code === 'PGRST202' ||
+        rpcErr.code === '42883' ||
+        rpcErr.code === '42P01' ||
+        rpcErr.message.includes('create_order_with_items') ||
+        rpcErr.message.includes('payment_reference') ||
+        rpcErr.message.includes('idempotency_key');
 
-        if (prod && typeof prod.stock === 'number') {
-          await supabase
-            .from('products')
-            .update({ stock: Math.max(0, prod.stock - item.quantity) })
-            .eq('id', item.productId);
-        }
+      if (isMissingMigration) {
+        return {
+          order: null,
+          error:
+            'Supabase checkout schema/RPC is not installed yet. Please apply supabase/schema.sql in your Supabase SQL Editor, or switch to Demo Buyer for offline testing.',
+        };
       }
+      return { order: null, error: rpcErr.message };
     }
 
-    // Clear remote cart if buyer was signed in
-    if (buyerUserId) {
-      await clearUserCart(buyerUserId);
+    const persistedOrderId =
+      (rpcData && typeof rpcData === 'object' && 'order_id' in rpcData
+        ? String((rpcData as { order_id: string }).order_id)
+        : null) || orderId;
+
+    const { data: persistedRow } = await supabase
+      .from('orders')
+      .select('*, order_items (*, artisans (name, workshop_name))')
+      .eq('id', persistedOrderId)
+      .maybeSingle();
+
+    void saveUserDefaultAddress(effectiveBuyerId, {
+      phone: newOrder.buyerPhone,
+      shippingAddress: newOrder.shippingAddress,
+      city: newOrder.city,
+      pincode: newOrder.pincode,
+    });
+
+    if (persistedRow) {
+      return {
+        order: mapOrderRow(persistedRow, persistedRow.order_items || []),
+        error: null,
+      };
     }
 
     return { order: newOrder, error: null };
@@ -597,6 +669,67 @@ export async function createOrder(
     return {
       order: null,
       error: err instanceof Error ? err.message : 'Failed to create order.',
+    };
+  }
+}
+
+/**
+ * Verifies that the currently authenticated Supabase user owns the specified artisan workshop
+ * (or resolves their owned artisan workshop ID when none is specified).
+ */
+async function verifyAuthenticatedArtisanOwnership(
+  requestedArtisanId?: string,
+): Promise<{ userId: string | null; artisanId: string | null; error: string | null }> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { userId: null, artisanId: requestedArtisanId || null, error: null };
+  }
+
+  try {
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabase.auth.getUser();
+
+    if (authErr || !user) {
+      return {
+        userId: null,
+        artisanId: null,
+        error: 'Authentication required for seller operations.',
+      };
+    }
+
+    const { data: ownedArtisan, error: artisanErr } = await supabase
+      .from('artisans')
+      .select('id')
+      .eq('owner_user_id', user.id)
+      .maybeSingle();
+
+    if (artisanErr) {
+      return { userId: user.id, artisanId: null, error: artisanErr.message };
+    }
+
+    if (!ownedArtisan?.id) {
+      return {
+        userId: user.id,
+        artisanId: null,
+        error: 'No artisan workshop is linked to your authenticated account.',
+      };
+    }
+
+    if (requestedArtisanId && requestedArtisanId !== ownedArtisan.id) {
+      return {
+        userId: user.id,
+        artisanId: null,
+        error: 'Unauthorized: You cannot access or modify another artisan workshop.',
+      };
+    }
+
+    return { userId: user.id, artisanId: ownedArtisan.id, error: null };
+  } catch (err) {
+    return {
+      userId: null,
+      artisanId: null,
+      error: err instanceof Error ? err.message : 'Unable to verify seller permissions.',
     };
   }
 }
@@ -610,42 +743,105 @@ export async function fetchArtisanOrders(artisanId: string): Promise<Order[]> {
   }
 
   try {
+    const authCheck = await verifyAuthenticatedArtisanOwnership(artisanId);
+    if (!authCheck.artisanId) {
+      console.warn('[CraftMitra Data] Unauthorized artisan orders fetch:', authCheck.error);
+      return [];
+    }
+
     const { data, error } = await supabase
       .from('orders')
       .select('*, order_items (*)')
       .order('created_at', { ascending: false });
 
     if (error || !data) {
-      return SEED_ORDERS.filter((o) => o.items.some((i) => i.artisanId === artisanId));
+      console.warn('[CraftMitra Data] Error fetching artisan orders:', error?.message);
+      return [];
     }
 
     return data
-      .map((o: any) => mapOrderRow(o, o.order_items || []))
-      .filter((o: Order) => o.items.some((item) => item.artisanId === artisanId));
-  } catch {
-    return SEED_ORDERS.filter((o) => o.items.some((i) => i.artisanId === artisanId));
+      .map((o: any) => {
+        const sellerItems = (o.order_items || []).filter(
+          (item: any) => (item.artisan_id || item.artisanId) === authCheck.artisanId,
+        );
+        return mapOrderRow(o, sellerItems);
+      })
+      .filter((o: Order) => o.items.length > 0);
+  } catch (err) {
+    console.warn('[CraftMitra Data] Exception fetching artisan orders:', err);
+    return [];
   }
 }
 
 /**
- * Updates an order's status, progress note, or tracking code.
+ * Updates an order's status, progress note, or tracking code for the authenticated seller.
  */
 export async function updateOrderStatus(
   orderId: string,
   updates: { status?: OrderStatus; artisanNote?: string; trackingCode?: string },
-): Promise<boolean> {
-  if (!supabase || !isSupabaseConfigured) return true;
+  artisanId?: string,
+): Promise<{ order: Order | null; error: string | null }> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { order: null, error: null };
+  }
 
   try {
-    const payload: Record<string, any> = {};
+    const authCheck = await verifyAuthenticatedArtisanOwnership(artisanId);
+    if (!authCheck.artisanId) {
+      return { order: null, error: authCheck.error || 'Unauthorized order update.' };
+    }
+
+    // Verify this order actually includes at least one item belonging to this seller
+    const { data: itemMatch, error: itemErr } = await supabase
+      .from('order_items')
+      .select('id')
+      .eq('order_id', orderId)
+      .eq('artisan_id', authCheck.artisanId)
+      .limit(1);
+
+    if (itemErr) {
+      return { order: null, error: itemErr.message };
+    }
+    if (!itemMatch || itemMatch.length === 0) {
+      return {
+        order: null,
+        error: 'Unauthorized: You can only update orders belonging to your workshop.',
+      };
+    }
+
+    const payload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
     if (updates.status) payload.status = updates.status;
     if (updates.artisanNote !== undefined) payload.artisan_note = updates.artisanNote;
     if (updates.trackingCode !== undefined) payload.tracking_code = updates.trackingCode;
 
-    const { error } = await supabase.from('orders').update(payload).eq('id', orderId);
-    return !error;
-  } catch {
-    return false;
+    const { data, error } = await supabase
+      .from('orders')
+      .update(payload)
+      .eq('id', orderId)
+      .select('*, order_items (*)')
+      .maybeSingle();
+
+    if (error) {
+      return { order: null, error: error.message };
+    }
+    if (!data) {
+      return {
+        order: null,
+        error: 'Order not found or you do not have permission to update it.',
+      };
+    }
+
+    const sellerItems = (data.order_items || []).filter(
+      (item: any) => (item.artisan_id || item.artisanId) === authCheck.artisanId,
+    );
+    return { order: mapOrderRow(data, sellerItems), error: null };
+  } catch (err) {
+    return {
+      order: null,
+      error: err instanceof Error ? err.message : 'Failed to update order status.',
+    };
   }
 }
 
@@ -684,18 +880,26 @@ export async function fetchArtisanCustomRequests(artisanId: string): Promise<Cus
   }
 
   try {
+    const authCheck = await verifyAuthenticatedArtisanOwnership(artisanId);
+    if (!authCheck.artisanId) {
+      console.warn('[CraftMitra Data] Unauthorized custom requests fetch:', authCheck.error);
+      return [];
+    }
+
     const { data, error } = await supabase
       .from('custom_order_requests')
       .select('*')
-      .eq('artisan_id', artisanId)
+      .eq('artisan_id', authCheck.artisanId)
       .order('created_at', { ascending: false });
 
     if (error || !data) {
-      return SEED_CUSTOM_REQUESTS.filter((r) => r.artisanId === artisanId);
+      console.warn('[CraftMitra Data] Error fetching artisan custom requests:', error?.message);
+      return [];
     }
     return data.map(mapCustomRequestRow);
-  } catch {
-    return SEED_CUSTOM_REQUESTS.filter((r) => r.artisanId === artisanId);
+  } catch (err) {
+    console.warn('[CraftMitra Data] Exception fetching artisan custom requests:', err);
+    return [];
   }
 }
 
@@ -810,28 +1014,59 @@ export async function createCustomOrderRequest(
 }
 
 /**
- * Updates a custom request's status or price quote.
+ * Updates a custom request's status or price quote for the authenticated seller.
  */
 export async function updateCustomRequestStatus(
   requestId: string,
   status?: CustomOrderRequest['status'],
   estimatedPriceINR?: number,
-): Promise<boolean> {
-  if (!supabase || !isSupabaseConfigured) return true;
+  artisanId?: string,
+): Promise<{ customRequest: CustomOrderRequest | null; error: string | null }> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { customRequest: null, error: null };
+  }
 
   try {
-    const payload: Record<string, any> = {};
-    if (status) payload.status = status;
-    if (estimatedPriceINR !== undefined) payload.estimated_price_inr = estimatedPriceINR;
+    const authCheck = await verifyAuthenticatedArtisanOwnership(artisanId);
+    if (!authCheck.artisanId) {
+      return {
+        customRequest: null,
+        error: authCheck.error || 'Unauthorized custom request update.',
+      };
+    }
 
-    const { error } = await supabase
+    const payload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (status) payload.status = status;
+    if (estimatedPriceINR !== undefined) {
+      payload.estimated_price_inr = Math.max(0, Number(estimatedPriceINR));
+    }
+
+    const { data, error } = await supabase
       .from('custom_order_requests')
       .update(payload)
-      .eq('id', requestId);
+      .eq('id', requestId)
+      .eq('artisan_id', authCheck.artisanId)
+      .select()
+      .maybeSingle();
 
-    return !error;
-  } catch {
-    return false;
+    if (error) {
+      return { customRequest: null, error: error.message };
+    }
+    if (!data) {
+      return {
+        customRequest: null,
+        error: 'Custom request not found or you do not have permission to update it.',
+      };
+    }
+
+    return { customRequest: mapCustomRequestRow(data), error: null };
+  } catch (err) {
+    return {
+      customRequest: null,
+      error: err instanceof Error ? err.message : 'Failed to update custom request.',
+    };
   }
 }
 
@@ -840,13 +1075,105 @@ export async function updateCustomRequestStatus(
 // ==============================================================================
 
 /**
- * Creates a new product listing in Supabase under the artisan's workshop.
+ * Fetches the authenticated seller's artisan workshop record from Supabase.
+ */
+export async function fetchArtisanByOwner(ownerUserId: string): Promise<Artisan | null> {
+  if (!supabase || !isSupabaseConfigured || !ownerUserId) {
+    return null;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('artisans')
+      .select('*')
+      .eq('owner_user_id', ownerUserId)
+      .maybeSingle();
+
+    if (error || !data) {
+      return null;
+    }
+
+    return mapArtisanRow(data);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches active craft listings owned by a specific authenticated artisan workshop.
+ */
+export async function fetchArtisanProducts(
+  artisanId: string,
+): Promise<{ products: Product[]; fromSupabase: boolean; error: string | null }> {
+  if (!supabase || !isSupabaseConfigured || !artisanId) {
+    return {
+      products: SEED_PRODUCTS.filter((p) => p.artisanId === artisanId),
+      fromSupabase: false,
+      error: null,
+    };
+  }
+
+  try {
+    const authCheck = await verifyAuthenticatedArtisanOwnership(artisanId);
+    if (!authCheck.artisanId) {
+      return {
+        products: [],
+        fromSupabase: false,
+        error: authCheck.error || 'Unauthorized artisan product query.',
+      };
+    }
+
+    const { data, error } = await supabase
+      .from('products')
+      .select('*')
+      .eq('artisan_id', authCheck.artisanId)
+      .eq('is_active', true)
+      .order('created_at', { ascending: false });
+
+    if (error || !data) {
+      console.warn('[CraftMitra Data] Error fetching artisan products:', error?.message);
+      return {
+        products: [],
+        fromSupabase: false,
+        error: error?.message || 'Unable to load workshop listings.',
+      };
+    }
+
+    return {
+      products: data.map(mapProductRow),
+      fromSupabase: true,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      products: [],
+      fromSupabase: false,
+      error: err instanceof Error ? err.message : 'Failed to load workshop listings.',
+    };
+  }
+}
+
+/**
+ * Creates a new product listing in Supabase under the authenticated artisan's workshop.
  */
 export async function createArtisanProduct(
   payload: Partial<Product> & { artisanId: string },
 ): Promise<{ product: Product | null; error: string | null }> {
   if (!payload.title || !payload.category || !payload.priceINR || !payload.artisanId) {
     return { product: null, error: 'Title, category, price, and artisan are required.' };
+  }
+
+  let verifiedArtisanId = payload.artisanId;
+
+  if (supabase && isSupabaseConfigured) {
+    const authCheck = await verifyAuthenticatedArtisanOwnership(payload.artisanId);
+    if (!authCheck.artisanId) {
+      return {
+        product: null,
+        error: authCheck.error || 'Unauthorized: Cannot publish under this workshop.',
+      };
+    }
+    verifiedArtisanId = authCheck.artisanId;
   }
 
   const productId = `prod-${Date.now().toString(36)}`;
@@ -856,7 +1183,7 @@ export async function createArtisanProduct(
     subtitle: payload.subtitle?.trim() || 'Handcrafted direct-from-atelier piece',
     category: payload.category,
     priceINR: Math.max(100, Number(payload.priceINR)),
-    artisanId: payload.artisanId,
+    artisanId: verifiedArtisanId,
     stock: Math.max(0, Number(payload.stock ?? 5)),
     customizable: Boolean(payload.customizable),
     isTrashToArt: Boolean(payload.isTrashToArt),
@@ -895,33 +1222,37 @@ export async function createArtisanProduct(
   }
 
   try {
-    const { error } = await supabase.from('products').insert({
-      id: productId,
-      artisan_id: newProduct.artisanId,
-      title: newProduct.title,
-      subtitle: newProduct.subtitle,
-      category: newProduct.category,
-      price_inr: newProduct.priceINR,
-      stock: newProduct.stock,
-      customizable: newProduct.customizable,
-      is_trash_to_art: newProduct.isTrashToArt,
-      dimensions: newProduct.dimensions,
-      weight_grams: newProduct.weightGrams,
-      artwork_key: newProduct.artworkKey,
-      image_url: newProduct.imageDataUrl || null,
-      description: newProduct.description,
-      lead_time_days: newProduct.leadTimeDays,
-      craft_dna: newProduct.craftDna,
-      three_d_config: newProduct.threeDConfig,
-      is_active: true,
-    });
+    const { data, error } = await supabase
+      .from('products')
+      .insert({
+        id: productId,
+        artisan_id: newProduct.artisanId,
+        title: newProduct.title,
+        subtitle: newProduct.subtitle,
+        category: newProduct.category,
+        price_inr: newProduct.priceINR,
+        stock: newProduct.stock,
+        customizable: newProduct.customizable,
+        is_trash_to_art: newProduct.isTrashToArt,
+        dimensions: newProduct.dimensions,
+        weight_grams: newProduct.weightGrams,
+        artwork_key: newProduct.artworkKey,
+        image_url: newProduct.imageDataUrl || null,
+        description: newProduct.description,
+        lead_time_days: newProduct.leadTimeDays,
+        craft_dna: newProduct.craftDna,
+        three_d_config: newProduct.threeDConfig,
+        is_active: true,
+      })
+      .select()
+      .maybeSingle();
 
     if (error) {
       console.warn('[CraftMitra Data] Error inserting product:', error.message);
       return { product: null, error: error.message };
     }
 
-    return { product: newProduct, error: null };
+    return { product: data ? mapProductRow(data) : newProduct, error: null };
   } catch (err) {
     return {
       product: null,
@@ -931,36 +1262,63 @@ export async function createArtisanProduct(
 }
 
 /**
- * Updates a product's price, stock, or customizable status.
+ * Updates a product owned by the authenticated seller in Supabase.
  */
 export async function updateArtisanProduct(
   productId: string,
   updates: Partial<Product>,
+  artisanId?: string,
 ): Promise<{ product: Product | null; error: string | null }> {
   if (!supabase || !isSupabaseConfigured) {
     return { product: null, error: null };
   }
 
   try {
-    const payload: Record<string, any> = {};
+    const authCheck = await verifyAuthenticatedArtisanOwnership(artisanId);
+    if (!authCheck.artisanId) {
+      return {
+        product: null,
+        error: authCheck.error || 'Unauthorized: Cannot edit this listing.',
+      };
+    }
+
+    const payload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
     if (updates.priceINR !== undefined) payload.price_inr = Math.max(50, Number(updates.priceINR));
     if (updates.stock !== undefined) payload.stock = Math.max(0, Number(updates.stock));
     if (updates.customizable !== undefined) payload.customizable = Boolean(updates.customizable);
-    if (updates.title) payload.title = updates.title;
-    if (updates.description) payload.description = updates.description;
+    if (updates.isTrashToArt !== undefined) payload.is_trash_to_art = Boolean(updates.isTrashToArt);
+    if (updates.title !== undefined) payload.title = updates.title.trim();
+    if (updates.subtitle !== undefined) payload.subtitle = updates.subtitle.trim();
+    if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.dimensions !== undefined) payload.dimensions = updates.dimensions.trim();
+    if (updates.description !== undefined) payload.description = updates.description.trim();
+    if (updates.leadTimeDays !== undefined) payload.lead_time_days = Math.max(1, Number(updates.leadTimeDays));
+    if (updates.imageDataUrl !== undefined) payload.image_url = updates.imageDataUrl || null;
+    if (updates.artworkKey !== undefined) payload.artwork_key = updates.artworkKey;
+    if (updates.craftDna !== undefined) payload.craft_dna = updates.craftDna;
+    if (updates.threeDConfig !== undefined) payload.three_d_config = updates.threeDConfig;
 
     const { data, error } = await supabase
       .from('products')
       .update(payload)
       .eq('id', productId)
+      .eq('artisan_id', authCheck.artisanId)
       .select()
       .maybeSingle();
 
     if (error) {
       return { product: null, error: error.message };
     }
+    if (!data) {
+      return {
+        product: null,
+        error: 'Product not found or you do not have permission to update this listing.',
+      };
+    }
 
-    return { product: data ? mapProductRow(data) : null, error: null };
+    return { product: mapProductRow(data), error: null };
   } catch (err) {
     return {
       product: null,

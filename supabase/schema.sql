@@ -153,7 +153,9 @@ CREATE TABLE IF NOT EXISTS public.orders (
   pincode TEXT NOT NULL,
   payment_method TEXT NOT NULL CHECK (payment_method IN ('UPI', 'Card', 'Net Banking', 'NetBanking', 'Cash on Delivery')),
   payment_detail TEXT,
-  payment_status TEXT NOT NULL DEFAULT 'Paid' CHECK (payment_status IN ('Paid', 'COD Pending', 'Pending', 'Failed')),
+  payment_reference TEXT,
+  idempotency_key TEXT UNIQUE,
+  payment_status TEXT NOT NULL DEFAULT 'Simulated Paid' CHECK (payment_status IN ('Paid', 'Simulated Paid', 'COD Pending', 'Pending', 'Failed')),
   status TEXT NOT NULL DEFAULT 'Placed' CHECK (status IN ('Placed', 'Paid', 'Crafting', 'Quality Check', 'Shipped', 'Out for Delivery', 'Delivered')),
   subtotal_inr NUMERIC(10,2) NOT NULL DEFAULT 0,
   shipping_inr NUMERIC(10,2) NOT NULL DEFAULT 0,
@@ -165,6 +167,17 @@ CREATE TABLE IF NOT EXISTS public.orders (
   created_at TIMESTAMPTZ NOT NULL DEFAULT TIMEZONE('utc', NOW()),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT TIMEZONE('utc', NOW())
 );
+
+-- Safe idempotent columns/constraints in case public.orders already existed
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS payment_reference TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_idempotency_key_idx
+  ON public.orders (idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_payment_status_check;
+ALTER TABLE public.orders
+  ADD CONSTRAINT orders_payment_status_check
+  CHECK (payment_status IN ('Paid', 'Simulated Paid', 'COD Pending', 'Pending', 'Failed'));
 
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 
@@ -461,7 +474,7 @@ CREATE TRIGGER on_auth_user_created
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
 -- ==============================================================================
--- 10. Atomic Order Creation & Stock Decrement RPC Function
+-- 10. Atomic Order Creation, Trusted Pricing, Idempotency & Stock Decrement RPC
 -- ==============================================================================
 CREATE OR REPLACE FUNCTION public.create_order_with_items(
   _order JSONB,
@@ -469,76 +482,204 @@ CREATE OR REPLACE FUNCTION public.create_order_with_items(
 )
 RETURNS JSONB AS $$
 DECLARE
+  _buyer_uid UUID;
+  _order_id TEXT;
+  _idem_key TEXT;
+  _existing_order_id TEXT;
   _item JSONB;
   _product_id TEXT;
   _qty INTEGER;
-  _current_stock INTEGER;
+  _prod RECORD;
+  _req RECORD;
+  _line_price NUMERIC(10,2);
+  _line_title TEXT;
+  _line_artisan_id TEXT;
+  _subtotal NUMERIC(10,2) := 0;
+  _shipping NUMERIC(10,2) := 0;
+  _total NUMERIC(10,2) := 0;
+  _payment_method TEXT;
+  _is_cod BOOLEAN;
+  _payment_status TEXT;
+  _order_status TEXT;
+  _payment_ref TEXT;
 BEGIN
-  -- 1. Lock and verify stock for all inventory items
+  _buyer_uid := auth.uid();
+  IF _buyer_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required to place an order';
+  END IF;
+
+  IF _items IS NULL OR jsonb_typeof(_items) <> 'array' OR jsonb_array_length(_items) = 0 THEN
+    RAISE EXCEPTION 'Order must contain at least one item';
+  END IF;
+
+  _idem_key := NULLIF(BTRIM(_order->>'idempotency_key'), '');
+  IF _idem_key IS NOT NULL THEN
+    SELECT id INTO _existing_order_id
+    FROM public.orders
+    WHERE idempotency_key = _idem_key
+      AND buyer_user_id = _buyer_uid
+    LIMIT 1;
+
+    IF _existing_order_id IS NOT NULL THEN
+      RETURN jsonb_build_object(
+        'success', true,
+        'order_id', _existing_order_id,
+        'duplicate', true
+      );
+    END IF;
+  END IF;
+
+  -- 1. Lock inventory rows, enforce own-studio guard, verify stock, and compute trusted subtotal
   FOR _item IN SELECT * FROM jsonb_array_elements(_items) LOOP
     _product_id := _item->>'productId';
-    _qty := (_item->>'quantity')::INTEGER;
+    _qty := COALESCE((_item->>'quantity')::INTEGER, 0);
+    IF _qty <= 0 THEN
+      RAISE EXCEPTION 'Item quantity must be at least 1';
+    END IF;
+
     IF _product_id IS NOT NULL AND NOT _product_id LIKE 'REQ-%' THEN
-      SELECT stock INTO _current_stock FROM public.products WHERE id = _product_id FOR UPDATE;
-      IF _current_stock IS NOT NULL AND _current_stock < _qty THEN
-        RAISE EXCEPTION 'Insufficient stock for product %', _product_id;
+      SELECT p.id, p.title, p.price_inr, p.stock, p.artisan_id, p.is_active
+      INTO _prod
+      FROM public.products p
+      WHERE p.id = _product_id
+      FOR UPDATE;
+
+      IF NOT FOUND OR NOT _prod.is_active THEN
+        RAISE EXCEPTION 'Product % is unavailable or inactive', _product_id;
       END IF;
+
+      IF EXISTS (
+        SELECT 1 FROM public.artisans a
+        WHERE a.id = _prod.artisan_id AND a.owner_user_id = _buyer_uid
+      ) THEN
+        RAISE EXCEPTION 'You cannot purchase listings from your own artisan studio';
+      END IF;
+
+      IF _prod.stock < _qty THEN
+        RAISE EXCEPTION 'Insufficient stock for % (available: %)', _prod.title, _prod.stock;
+      END IF;
+
+      _subtotal := _subtotal + (_prod.price_inr * _qty);
+    ELSE
+      SELECT r.id, r.estimated_price_inr
+      INTO _req
+      FROM public.custom_order_requests r
+      WHERE r.id = _product_id AND r.buyer_user_id = _buyer_uid;
+
+      IF FOUND THEN
+        _line_price := GREATEST(100, _req.estimated_price_inr);
+      ELSE
+        _line_price := GREATEST(100, COALESCE((_item->>'priceINR')::NUMERIC, 0));
+      END IF;
+
+      _subtotal := _subtotal + (_line_price * _qty);
     END IF;
   END LOOP;
 
-  -- 2. Insert order
+  _shipping := CASE WHEN _subtotal >= 2500 THEN 0 ELSE 180 END;
+  _total := _subtotal + _shipping;
+
+  _payment_method := COALESCE(_order->>'payment_method', 'UPI');
+  _is_cod := (_payment_method = 'Cash on Delivery');
+  _payment_status := CASE WHEN _is_cod THEN 'COD Pending' ELSE 'Simulated Paid' END;
+  _order_status := CASE WHEN _is_cod THEN 'Placed' ELSE 'Paid' END;
+  _payment_ref := NULLIF(BTRIM(_order->>'payment_reference'), '');
+  _order_id := COALESCE(NULLIF(BTRIM(_order->>'id'), ''), 'CM-2026-' || floor(1000 + random() * 8999)::TEXT);
+
+  -- 2. Insert order with server-verified pricing & authenticated buyer_user_id
   INSERT INTO public.orders (
     id, buyer_user_id, buyer_name, buyer_email, buyer_phone,
     shipping_address, city, pincode, payment_method, payment_detail,
-    payment_status, status, subtotal_inr, shipping_inr, total_inr,
+    payment_reference, idempotency_key, payment_status, status,
+    subtotal_inr, shipping_inr, total_inr,
     tracking_code, artisan_note, estimated_delivery, is_custom_order
   ) VALUES (
-    _order->>'id',
-    (_order->>'buyer_user_id')::UUID,
+    _order_id,
+    _buyer_uid,
     _order->>'buyer_name',
     _order->>'buyer_email',
     _order->>'buyer_phone',
     _order->>'shipping_address',
     _order->>'city',
     _order->>'pincode',
-    _order->>'payment_method',
+    _payment_method,
     _order->>'payment_detail',
-    COALESCE(_order->>'payment_status', 'Paid'),
-    COALESCE(_order->>'status', 'Placed'),
-    (_order->>'subtotal_inr')::NUMERIC,
-    (_order->>'shipping_inr')::NUMERIC,
-    (_order->>'total_inr')::NUMERIC,
+    _payment_ref,
+    _idem_key,
+    _payment_status,
+    _order_status,
+    _subtotal,
+    _shipping,
+    _total,
     _order->>'tracking_code',
     COALESCE(_order->>'artisan_note', ''),
     _order->>'estimated_delivery',
     COALESCE((_order->>'is_custom_order')::BOOLEAN, false)
   );
 
-  -- 3. Insert items and decrement stock atomically
+  -- 3. Insert order items with trusted prices and decrement stock atomically
   FOR _item IN SELECT * FROM jsonb_array_elements(_items) LOOP
     _product_id := _item->>'productId';
-    _qty := (_item->>'quantity')::INTEGER;
+    _qty := COALESCE((_item->>'quantity')::INTEGER, 1);
+
+    IF _product_id IS NOT NULL AND NOT _product_id LIKE 'REQ-%' THEN
+      SELECT p.title, p.price_inr, p.artisan_id
+      INTO _prod
+      FROM public.products p
+      WHERE p.id = _product_id;
+
+      _line_title := _prod.title;
+      _line_price := _prod.price_inr;
+      _line_artisan_id := _prod.artisan_id;
+
+      UPDATE public.products
+      SET stock = GREATEST(0, stock - _qty),
+          updated_at = TIMEZONE('utc', NOW())
+      WHERE id = _product_id;
+    ELSE
+      SELECT r.title, r.estimated_price_inr, r.artisan_id
+      INTO _req
+      FROM public.custom_order_requests r
+      WHERE r.id = _product_id AND r.buyer_user_id = _buyer_uid;
+
+      IF FOUND THEN
+        _line_title := 'Custom 3D: ' || _req.title;
+        _line_price := GREATEST(100, _req.estimated_price_inr);
+        _line_artisan_id := _req.artisan_id;
+      ELSE
+        _line_title := _item->>'title';
+        _line_price := GREATEST(100, COALESCE((_item->>'priceINR')::NUMERIC, 0));
+        _line_artisan_id := _item->>'artisanId';
+      END IF;
+    END IF;
 
     INSERT INTO public.order_items (
       order_id, product_id, artisan_id, title, price_inr, quantity, custom_note, three_d_config
     ) VALUES (
-      _order->>'id',
+      _order_id,
       CASE WHEN _product_id LIKE 'REQ-%' THEN NULL ELSE _product_id END,
-      _item->>'artisanId',
-      _item->>'title',
-      (_item->>'priceINR')::NUMERIC,
+      _line_artisan_id,
+      _line_title,
+      _line_price,
       _qty,
       _item->>'customNote',
       _item->'threeDConfig'
     );
-
-    IF _product_id IS NOT NULL AND NOT _product_id LIKE 'REQ-%' THEN
-      UPDATE public.products
-      SET stock = GREATEST(0, stock - _qty)
-      WHERE id = _product_id;
-    END IF;
   END LOOP;
 
-  RETURN jsonb_build_object('success', true, 'order_id', _order->>'id');
+  -- 4. Clear buyer's remote cart atomically after order creation succeeds
+  DELETE FROM public.cart_items WHERE user_id = _buyer_uid;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'order_id', _order_id,
+    'payment_status', _payment_status,
+    'payment_reference', _payment_ref,
+    'subtotal_inr', _subtotal,
+    'shipping_inr', _shipping,
+    'total_inr', _total
+  );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+GRANT EXECUTE ON FUNCTION public.create_order_with_items(JSONB, JSONB) TO authenticated;

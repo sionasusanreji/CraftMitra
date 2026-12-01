@@ -52,6 +52,10 @@ export function buildUserSession(
     hasSellerAccess,
     activeMode: hasSellerAccess ? 'artisan' : 'buyer',
     artisanId: artisan?.id,
+    phone: profile?.phone?.trim() || undefined,
+    defaultAddress: profile?.default_address?.trim() || undefined,
+    defaultCity: profile?.default_city?.trim() || undefined,
+    defaultPincode: profile?.default_pincode?.trim() || undefined,
   };
 }
 

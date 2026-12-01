@@ -105,10 +105,36 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                           {order.paymentDetail ? ` (${order.paymentDetail})` : ''} ·{' '}
                           {order.paymentStatus}
                         </span>
+                        {order.paymentReference && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-[#8B5E3C]">{order.paymentReference}</span>
+                          </>
+                        )}
                       </div>
-                      <h3 className="mt-1 font-display text-base font-semibold text-[#3E342B]">
-                        {order.items.map((i) => `${i.title} ×${i.quantity}`).join(', ')}
-                      </h3>
+                      <div className="mt-1 space-y-1">
+                        {order.items.map((item, idx) => {
+                          const maker = artisans.find((a) => a.id === item.artisanId);
+                          const artistName = maker?.name || item.artisanName;
+                          const workshopName = maker?.workshopName || item.workshopName;
+                          return (
+                            <div
+                              key={`${item.productId}-${idx}`}
+                              className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+                            >
+                              <h3 className="font-display text-base font-semibold text-[#3E342B]">
+                                {item.title} ×{item.quantity}
+                              </h3>
+                              {artistName && (
+                                <span className="text-xs font-medium text-[#6C5E52]">
+                                  by <span className="text-[#3E342B]">{artistName}</span>
+                                  {workshopName ? ` · ${workshopName}` : ''}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     <div className="text-right">

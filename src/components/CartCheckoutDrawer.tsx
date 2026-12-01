@@ -1,17 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   CreditCard,
-  Lock,
+  Loader2,
   MapPin,
   Minus,
   Phone,
   Plus,
+  RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { CraftArtwork } from './CraftArtwork';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { generateDemoPaymentReference } from '../lib/supabaseData';
 import type { CartItem, Order, PaymentMethod, UserSession } from '../types/craftmitra';
 
 interface CartCheckoutDrawerProps {
@@ -32,6 +37,8 @@ interface CartCheckoutDrawerProps {
     pincode: string;
     paymentMethod: PaymentMethod;
     paymentDetail?: string;
+    paymentReference?: string;
+    idempotencyKey?: string;
   }) => Promise<Order>;
   onGoToOrders: () => void;
 }
@@ -50,9 +57,7 @@ type CheckoutFieldErrors = Partial<{
   city: string;
   pincode: string;
   upiId: string;
-  cardNumber: string;
-  cardExpiry: string;
-  cardCvv: string;
+  cardLast4: string;
   selectedBank: string;
 }>;
 
@@ -62,6 +67,14 @@ const CHECKOUT_PAYMENT_METHODS: PaymentMethod[] = [
   'Net Banking',
   'Cash on Delivery',
 ];
+
+const DEMO_UPI_PRESETS = ['demo.buyer@okicici', 'ananya.demo@okhdfcbank'];
+
+const DEMO_CARD_PRESETS = [
+  { id: 'visa-4242', label: 'Demo Visa', last4: '4242' },
+  { id: 'rupay-1111', label: 'Demo RuPay', last4: '1111' },
+  { id: 'mc-8888', label: 'Demo Mastercard', last4: '8888' },
+] as const;
 
 const INDIAN_BANKS = [
   'SBI',
@@ -91,17 +104,6 @@ function normalizeTenDigitIndianPhone(raw: string): string {
   return digits.slice(0, 10);
 }
 
-function formatCardNumberDisplay(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 16);
-  return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
-}
-
-function formatExpiryDisplay(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 4);
-  if (digits.length <= 2) return digits;
-  return `${digits.slice(0, 2)}/${digits.slice(2)}`;
-}
-
 function maskUpiId(rawUpi: string): string {
   const trimmed = rawUpi.trim();
   const atIndex = trimmed.indexOf('@');
@@ -110,6 +112,14 @@ function maskUpiId(rawUpi: string): string {
   const handlePart = trimmed.slice(atIndex);
   const visiblePrefix = userPart.slice(0, Math.min(2, userPart.length));
   return `${visiblePrefix}***${handlePart}`;
+}
+
+function createIdempotencyKey(): string {
+  return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function readStoredDelivery(user: UserSession | null): StoredDeliveryDetails | null {
@@ -148,7 +158,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   onPlaceOrder,
   onGoToOrders,
 }) => {
-  const [step, setStep] = useState<'bag' | 'checkout' | 'receipt'>('bag');
+  const [step, setStep] = useState<'bag' | 'checkout' | 'confirm' | 'receipt'>('bag');
   const [buyerName, setBuyerName] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
   const [buyerPhone, setBuyerPhone] = useState('');
@@ -158,16 +168,43 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('UPI');
   const [upiId, setUpiId] = useState('');
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvv, setCardCvv] = useState('');
+  const [selectedDemoCardId, setSelectedDemoCardId] = useState<string>(DEMO_CARD_PRESETS[0].id);
+  const [cardLast4, setCardLast4] = useState<string>(DEMO_CARD_PRESETS[0].last4);
+  const [cardHolderName, setCardHolderName] = useState('');
   const [selectedBank, setSelectedBank] = useState('');
 
+  const [simulateOutcome, setSimulateOutcome] = useState<'success' | 'failure'>('success');
   const [submitting, setSubmitting] = useState(false);
+  const [processingMessage, setProcessingMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<CheckoutFieldErrors>({});
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+
+  const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef<string>(createIdempotencyKey());
   const prevUserIdRef = useRef<string | null>(currentUser?.id ?? null);
+
+  const isSupabaseLiveMode = Boolean(
+    isSupabaseConfigured && currentUser && !currentUser.id.startsWith('usr-demo-'),
+  );
+
+  const cartSignature = items
+    .map((item) => `${item.product.id}:${item.quantity}:${item.customNote || ''}`)
+    .join('|');
+
+  useEffect(() => {
+    idempotencyKeyRef.current = createIdempotencyKey();
+    setStep((prev) => (prev === 'confirm' ? 'bag' : prev));
+  }, [cartSignature]);
+
+  useEffect(() => {
+    if (!isOpen && step !== 'receipt') {
+      setError(null);
+      if (items.length === 0) {
+        setStep('bag');
+      }
+    }
+  }, [isOpen, items.length, step]);
 
   useEffect(() => {
     const nextUserId = currentUser?.id ?? null;
@@ -175,6 +212,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     prevUserIdRef.current = nextUserId;
 
     const saved = readStoredDelivery(currentUser);
+    const profilePhone = normalizeTenDigitIndianPhone(currentUser?.phone ?? '');
+    const profileAddress = currentUser?.defaultAddress?.trim() ?? '';
+    const profileCity = currentUser?.defaultCity?.trim() ?? '';
+    const profilePin = (currentUser?.defaultPincode ?? '').replace(/\D/g, '').slice(0, 6);
     const switchedSignedInAccount = Boolean(prevUserId && prevUserId !== nextUserId);
 
     if (switchedSignedInAccount) {
@@ -182,10 +223,11 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       setBuyerEmail(
         currentUser?.emailOrPhone.includes('@') ? currentUser.emailOrPhone : '',
       );
-      setBuyerPhone(saved?.buyerPhone ?? '');
-      setShippingAddress(saved?.shippingAddress ?? '');
-      setCity(saved?.city ?? '');
-      setPincode(saved?.pincode ?? '');
+      setBuyerPhone(saved?.buyerPhone || profilePhone || '');
+      setShippingAddress(saved?.shippingAddress || profileAddress || '');
+      setCity(saved?.city || profileCity || '');
+      setPincode(saved?.pincode || profilePin || '');
+      setCardHolderName(currentUser?.name ?? '');
       setFieldErrors({});
       setError(null);
       return;
@@ -200,13 +242,27 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
     if (currentUser) {
       setBuyerName((prev) => prev || currentUser.name);
+      setCardHolderName((prev) => prev || currentUser.name);
       if (currentUser.emailOrPhone.includes('@')) {
         setBuyerEmail((prev) => prev || currentUser.emailOrPhone);
-      } else if (!saved?.buyerPhone) {
-        const extracted = normalizeTenDigitIndianPhone(currentUser.emailOrPhone);
+      }
+      if (!saved?.buyerPhone) {
+        const extracted =
+          profilePhone.length === 10
+            ? profilePhone
+            : normalizeTenDigitIndianPhone(currentUser.emailOrPhone);
         if (extracted.length === 10) {
           setBuyerPhone((prev) => prev || extracted);
         }
+      }
+      if (!saved?.shippingAddress && profileAddress) {
+        setShippingAddress((prev) => prev || profileAddress);
+      }
+      if (!saved?.city && profileCity) {
+        setCity((prev) => prev || profileCity);
+      }
+      if (!saved?.pincode && profilePin.length === 6) {
+        setPincode((prev) => prev || profilePin);
       }
     }
   }, [currentUser]);
@@ -245,13 +301,12 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
   const handleSelectPaymentMethod = (method: PaymentMethod) => {
     setPaymentMethod(method);
+    setSimulateOutcome('success');
     setError(null);
     setFieldErrors((prev) => {
       const next = { ...prev };
       delete next.upiId;
-      delete next.cardNumber;
-      delete next.cardExpiry;
-      delete next.cardCvv;
+      delete next.cardLast4;
       delete next.selectedBank;
       return next;
     });
@@ -283,38 +338,22 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       errs.pincode = 'Enter a valid 6-digit PIN code.';
     }
 
-    // 2. Conditional validation strictly for the active payment method
+    // 2. Conditional validation strictly for simulated payment selection
     if (paymentMethod === 'UPI') {
       const trimmedUpi = upiId.trim();
       if (!trimmedUpi) {
-        errs.upiId = 'UPI ID is required (e.g. name@upi).';
+        errs.upiId = 'Simulated UPI handle is required (e.g. demo.buyer@okicici).';
       } else if (!/^[^\s@]+@[^\s@]+$/.test(trimmedUpi)) {
-        errs.upiId = 'Enter a valid UPI ID containing @ (e.g. name@upi).';
+        errs.upiId = 'Enter a valid simulated UPI handle containing @ (e.g. demo.buyer@upi).';
       }
     } else if (paymentMethod === 'Card') {
-      const cardDigits = cardNumber.replace(/\D/g, '');
-      if (!cardDigits) {
-        errs.cardNumber = '16-digit card number is required.';
-      } else if (!/^\d{16}$/.test(cardDigits)) {
-        errs.cardNumber = 'Enter a valid 16-digit card number.';
-      }
-
-      const trimmedExpiry = cardExpiry.trim();
-      if (!trimmedExpiry) {
-        errs.cardExpiry = 'Expiry (MM/YY) is required.';
-      } else if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(trimmedExpiry)) {
-        errs.cardExpiry = 'Use valid MM/YY format.';
-      }
-
-      const cvvDigits = cardCvv.replace(/\D/g, '');
-      if (!cvvDigits) {
-        errs.cardCvv = '3-digit CVV is required.';
-      } else if (!/^\d{3}$/.test(cvvDigits)) {
-        errs.cardCvv = 'Enter a 3-digit CVV.';
+      const digits = cardLast4.replace(/\D/g, '');
+      if (!/^\d{4}$/.test(digits)) {
+        errs.cardLast4 = 'Select a demo test card or enter 4 simulated test digits.';
       }
     } else if (paymentMethod === 'Net Banking' || paymentMethod === 'NetBanking') {
       if (!selectedBank.trim()) {
-        errs.selectedBank = 'Please select your bank for Net Banking.';
+        errs.selectedBank = 'Please select a bank for simulated Net Banking.';
       }
     }
 
@@ -323,26 +362,28 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
   const buildMaskedPaymentDetail = (): string | undefined => {
     if (paymentMethod === 'UPI') {
-      return `UPI: ${maskUpiId(upiId)}`;
+      return `Simulated UPI: ${maskUpiId(upiId)}`;
     }
     if (paymentMethod === 'Card') {
-      const digits = cardNumber.replace(/\D/g, '');
-      return `Card: •••• ${digits.slice(-4)}`;
+      const preset = DEMO_CARD_PRESETS.find((p) => p.id === selectedDemoCardId);
+      const label = preset ? preset.label : 'Demo Card';
+      const digits = cardLast4.replace(/\D/g, '').slice(-4) || '4242';
+      return `${label} •••• ${digits}`;
     }
     if (paymentMethod === 'Net Banking' || paymentMethod === 'NetBanking') {
-      return `Bank: ${selectedBank}`;
+      return `Simulated Bank: ${selectedBank}`;
     }
     return undefined;
   };
 
-  const handleCheckoutSubmit = async (e: React.FormEvent) => {
+  const handleReviewBeforePay = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     const errs = validateCheckoutFields();
     setFieldErrors(errs);
     if (Object.keys(errs).length > 0) {
-      setError('Please complete all required delivery and payment fields highlighted below.');
+      setError('Please complete all required delivery and simulated payment fields below.');
       return;
     }
 
@@ -355,8 +396,40 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       pincode: cleanPin,
     });
 
+    setSimulateOutcome('success');
+    setStep('confirm');
+  };
+
+  const executeSimulatedPaymentAndOrder = async (forceSuccess = false) => {
+    if (submittingRef.current || items.length === 0) return;
+
+    const cleanPhone = normalizeTenDigitIndianPhone(buyerPhone);
+    const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
+    const isCod = paymentMethod === 'Cash on Delivery';
+
+    submittingRef.current = true;
     setSubmitting(true);
+    setError(null);
+    setProcessingMessage(
+      isCod
+        ? 'Confirming Cash on Delivery order...'
+        : 'Simulating demo payment authorization (no real charge)...',
+    );
+
     try {
+      // Short realistic delay to demonstrate simulated payment authorization
+      await sleep(isCod ? 450 : 1100);
+
+      if (!isCod && !forceSuccess && simulateOutcome === 'failure') {
+        setError(
+          'Simulated payment declined in test mode. No order was created and your bag items are preserved — you can switch to "Simulate Payment Success" and retry safely.',
+        );
+        return;
+      }
+
+      setProcessingMessage('Saving order to database...');
+      const paymentReference = generateDemoPaymentReference(paymentMethod);
+
       const order = await onPlaceOrder({
         buyerName: buyerName.trim(),
         buyerEmail: buyerEmail.trim(),
@@ -366,13 +439,20 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
         pincode: cleanPin,
         paymentMethod,
         paymentDetail: buildMaskedPaymentDetail(),
+        paymentReference,
+        idempotencyKey: idempotencyKeyRef.current,
       });
+
       setConfirmedOrder(order);
+      idempotencyKeyRef.current = createIdempotencyKey();
+      setSimulateOutcome('success');
       setStep('receipt');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Checkout failed.');
+      setError(err instanceof Error ? err.message : 'Checkout failed. Please retry.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
+      setProcessingMessage(null);
     }
   };
 
@@ -386,21 +466,40 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
               {step === 'bag'
                 ? `Shopping Bag (${items.reduce((s, i) => s + i.quantity, 0)})`
                 : step === 'checkout'
-                  ? 'Direct Artisan Checkout'
-                  : 'Order Confirmed'}
+                  ? 'Delivery & Simulated Payment'
+                  : step === 'confirm'
+                    ? 'Confirm Order & Pay'
+                    : confirmedOrder?.paymentStatus === 'COD Pending'
+                      ? 'Order Confirmed (COD)'
+                      : 'Payment Successful (Simulated)'}
             </h2>
-            <p className="text-xs text-[#6C5E52]">
-              Zero middlemen · Plastic-free honeycomb packaging
-            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <p className="text-xs text-[#6C5E52]">
+                Zero middlemen · Plastic-free honeycomb packaging
+              </p>
+              <span
+                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  isSupabaseLiveMode
+                    ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : 'border border-[#DFD3BF] bg-[#F7F2E8] text-[#5E5C3E]'
+                }`}
+              >
+                {isSupabaseLiveMode ? 'Supabase Live · Simulated Pay' : 'Demo Local Mode · Simulated Pay'}
+              </span>
+            </div>
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
-              if (step === 'receipt') setStep('bag');
+              if (step === 'receipt') {
+                setStep('bag');
+                setConfirmedOrder(null);
+              }
               onClose();
             }}
             aria-label="Close shopping bag"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8] disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
@@ -413,24 +512,63 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
               <div className="flex items-start gap-3">
                 <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-[#5E5C3E]" />
                 <div>
-                  <p className="font-mono text-xs text-[#6C5E52]">{confirmedOrder.id}</p>
-                  <h3 className="font-display text-xl font-semibold text-[#3E342B]">
-                    {confirmedOrder.paymentStatus === 'Paid'
-                      ? 'Payment Verified & Sent to Workshop'
-                      : 'Order Confirmed (Cash on Delivery)'}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-[#3E342B]">
+                      {confirmedOrder.id}
+                    </span>
+                    <span className="rounded-full border border-[#A3A17A]/60 bg-[#F1F0E4] px-2 py-0.5 text-[10px] font-semibold text-[#5E5C3E]">
+                      {confirmedOrder.paymentStatus}
+                    </span>
+                  </div>
+                  <h3 className="mt-1 font-display text-xl font-semibold text-[#3E342B]">
+                    {confirmedOrder.paymentStatus === 'COD Pending'
+                      ? 'Order Confirmed (Cash on Delivery)'
+                      : 'Payment Successful (Demo Mode)'}
                   </h3>
                   <p className="mt-1 text-sm text-[#6C5E52]">{confirmedOrder.artisanNote}</p>
                 </div>
               </div>
 
+              <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-[11px] font-medium text-amber-900">
+                Simulated payment for academic demonstration — no real money was charged.
+              </div>
+
               <div className="space-y-2 border-y border-[#E9DDC8] py-4 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-[#6C5E52]">Tracking Reference</span>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#6C5E52]">Order ID</span>
+                  <span className="font-mono font-semibold text-[#3E342B]">
+                    {confirmedOrder.id}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#6C5E52]">Demo Transaction Ref</span>
+                  <span className="font-mono font-semibold text-[#8B5E3C]">
+                    {confirmedOrder.paymentReference || confirmedOrder.trackingCode}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#6C5E52]">Date & Time</span>
+                  <span className="text-right font-mono text-xs text-[#3E342B]">
+                    {new Date(confirmedOrder.createdAt).toLocaleString('en-IN', {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#6C5E52]">Payment Method</span>
+                  <span className="text-right font-medium text-[#3E342B]">
+                    {confirmedOrder.paymentMethod}
+                    {confirmedOrder.paymentDetail ? ` (${confirmedOrder.paymentDetail})` : ''}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="text-[#6C5E52]">Tracking Code</span>
                   <span className="font-mono font-medium text-[#3E342B]">
                     {confirmedOrder.trackingCode}
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-4">
                   <span className="text-[#6C5E52]">Deliver To</span>
                   <span className="text-right font-medium text-[#3E342B]">
                     {confirmedOrder.buyerName} · {confirmedOrder.buyerPhone}
@@ -442,38 +580,74 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     {confirmedOrder.shippingAddress}, {confirmedOrder.city} – {confirmedOrder.pincode}
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-4">
                   <span className="text-[#6C5E52]">Estimated Delivery</span>
                   <span className="font-mono font-medium text-[#3E342B]">
                     {confirmedOrder.estimatedDelivery}
                   </span>
                 </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-[#6C5E52]">Payment Method</span>
-                  <span className="text-right font-medium text-[#3E342B]">
-                    {confirmedOrder.paymentMethod}
-                    {confirmedOrder.paymentDetail ? ` (${confirmedOrder.paymentDetail})` : ''}
-                  </span>
-                </div>
-                <div className="flex justify-between pt-2 font-semibold">
-                  <span>Total Amount</span>
-                  <span className="font-mono tabular-nums">
-                    ₹{confirmedOrder.totalINR.toLocaleString('en-IN')}
-                  </span>
+              </div>
+
+              {/* Items Purchased */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[#6C5E52]">
+                  Items Purchased ({confirmedOrder.items.reduce((sum, item) => sum + item.quantity, 0)})
+                </p>
+                <div className="space-y-1.5 rounded-lg bg-[#F7F2E8] p-3 text-xs">
+                  {confirmedOrder.items.map((item, idx) => (
+                    <div key={`${item.productId}-${idx}`} className="flex justify-between gap-3">
+                      <span className="text-[#3E342B]">
+                        {item.title} × {item.quantity}
+                        {item.artisanName && (
+                          <span className="block text-[11px] text-[#6C5E52]">
+                            by {item.artisanName}
+                            {item.workshopName ? ` · ${item.workshopName}` : ''}
+                          </span>
+                        )}
+                      </span>
+                      <span className="shrink-0 font-mono font-semibold tabular-nums text-[#3E342B]">
+                        ₹{(item.priceINR * item.quantity).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between border-t border-[#DFD3BF] pt-2 text-sm font-semibold text-[#3E342B]">
+                    <span>
+                      {confirmedOrder.paymentStatus === 'COD Pending'
+                        ? 'Amount Due on Delivery'
+                        : 'Amount Paid (Simulated)'}
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      ₹{confirmedOrder.totalINR.toLocaleString('en-IN')}
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setStep('bag');
-                  onClose();
-                  onGoToOrders();
-                }}
-                className="w-full rounded-lg bg-[#8B5E3C] px-4 py-3 text-sm font-semibold text-white hover:bg-[#744C2F]"
-              >
-                Track Live Fulfillment Status
-              </button>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('bag');
+                    setConfirmedOrder(null);
+                    onClose();
+                    onGoToOrders();
+                  }}
+                  className="w-full rounded-lg bg-[#8B5E3C] px-4 py-3 text-sm font-semibold text-white hover:bg-[#744C2F]"
+                >
+                  Track Order
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('bag');
+                    setConfirmedOrder(null);
+                    onClose();
+                  }}
+                  className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-4 py-3 text-sm font-semibold text-[#3E342B] hover:bg-[#E9DDC8]"
+                >
+                  Continue Shopping
+                </button>
+              </div>
             </div>
           ) : items.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
@@ -549,8 +723,149 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 </div>
               ))}
             </div>
+          ) : step === 'confirm' ? (
+            <div className="space-y-4">
+              {/* Clear Demo / Simulated Payment Banner */}
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div>
+                  <p className="font-semibold">Simulated Payment Confirmation (Demo Mode)</p>
+                  <p className="mt-0.5 text-[11px] text-amber-900">
+                    No real payment gateway is used and no real money is charged. Confirm your order details below to simulate payment and save this order to{' '}
+                    {isSupabaseLiveMode ? 'Supabase' : 'the local demo database'}.
+                  </p>
+                </div>
+              </div>
+
+              {/* Order Items Review */}
+              <div className="space-y-2.5 rounded-xl border border-[#DFD3BF] bg-white p-5">
+                <h3 className="font-display text-base font-semibold text-[#3E342B]">
+                  Order Summary ({items.reduce((sum, item) => sum + item.quantity, 0)} items)
+                </h3>
+                <div className="space-y-2 divide-y divide-[#E9DDC8] text-xs">
+                  {items.map((item) => (
+                    <div key={item.product.id} className="flex items-start justify-between gap-3 pt-2 first:pt-0">
+                      <div>
+                        <p className="font-semibold text-[#3E342B]">
+                          {item.product.title} × {item.quantity}
+                        </p>
+                        {item.customNote && (
+                          <p className="mt-0.5 text-[11px] text-[#8B5E3C]">Note: {item.customNote}</p>
+                        )}
+                      </div>
+                      <span className="shrink-0 font-mono font-semibold tabular-nums text-[#3E342B]">
+                        ₹{(item.product.priceINR * item.quantity).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Shipping & Payment Review */}
+              <div className="space-y-2 rounded-xl border border-[#DFD3BF] bg-white p-5 text-xs">
+                <h3 className="font-display text-base font-semibold text-[#3E342B]">
+                  Delivery & Payment Details
+                </h3>
+                <div className="flex justify-between gap-4 pt-1">
+                  <span className="text-[#6C5E52]">Recipient</span>
+                  <span className="text-right font-medium text-[#3E342B]">
+                    {buyerName.trim()} · +91 {normalizeTenDigitIndianPhone(buyerPhone)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <span className="shrink-0 text-[#6C5E52]">Address</span>
+                  <span className="text-right text-[#3E342B]">
+                    {shippingAddress.trim()}, {city.trim()} – {pincode.replace(/\D/g, '').slice(0, 6)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-4 border-t border-[#E9DDC8] pt-2">
+                  <span className="text-[#6C5E52]">Payment Method</span>
+                  <span className="text-right font-semibold text-[#3E342B]">
+                    {paymentMethod}
+                    {buildMaskedPaymentDetail() ? ` (${buildMaskedPaymentDetail()})` : ''}
+                  </span>
+                </div>
+              </div>
+
+              {/* Optional Demo Testing Scenario Selector (Online Payments Only) */}
+              {paymentMethod !== 'Cash on Delivery' && (
+                <div className="space-y-2 rounded-xl border border-[#DFD3BF] bg-white p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#5E5C3E]">
+                    Demo Payment Scenario (For Testing)
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setSimulateOutcome('success');
+                        setError(null);
+                      }}
+                      className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                        simulateOutcome === 'success'
+                          ? 'border-[#5E5C3E] bg-[#F1F0E4] text-[#3E342B]'
+                          : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#6C5E52]'
+                      }`}
+                    >
+                      Simulate Success
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setSimulateOutcome('failure');
+                        setError(null);
+                      }}
+                      className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                        simulateOutcome === 'failure'
+                          ? 'border-red-400 bg-red-50 text-red-800'
+                          : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#6C5E52]'
+                      }`}
+                    >
+                      Simulate Failure (Retry)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {submitting && processingMessage && (
+                <div
+                  role="status"
+                  className="flex items-center gap-3 rounded-xl border border-[#8B5E3C]/40 bg-white px-4 py-3 text-xs font-semibold text-[#8B5E3C]"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                  <span>{processingMessage}</span>
+                </div>
+              )}
+
+              {error && (
+                <div
+                  role="alert"
+                  className="space-y-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+                >
+                  <div className="flex items-start gap-2 font-medium">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                    <span>{error}</span>
+                  </div>
+                  {paymentMethod !== 'Cash on Delivery' && simulateOutcome === 'failure' && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        setSimulateOutcome('success');
+                        void executeSimulatedPaymentAndOrder(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#8B5E3C] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#744C2F]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Switch to Success & Retry Payment</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           ) : (
-            <form id="checkout-form" onSubmit={handleCheckoutSubmit} noValidate className="space-y-4">
+            <form id="checkout-form" onSubmit={handleReviewBeforePay} noValidate className="space-y-4">
               {/* 1. Compulsory Delivery Details */}
               <div className="space-y-3 rounded-xl border border-[#DFD3BF] bg-white p-5">
                 <div className="flex items-center justify-between">
@@ -746,11 +1061,21 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 </div>
               </div>
 
-              {/* 2. Payment Method with Conditional Per-Method Validation */}
+              {/* 2. Simulated Payment Method (Demo Only — No Real Card/PIN/OTP) */}
               <div className="space-y-3 rounded-xl border border-[#DFD3BF] bg-white p-5">
-                <h3 className="font-display text-base font-semibold text-[#3E342B]">
-                  2. Payment Method
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-semibold text-[#3E342B]">
+                    2. Payment Method
+                  </h3>
+                  <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                    Demo / Simulated Only
+                  </span>
+                </div>
+
+                <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
+                  Simulated demo checkout — no real money is charged. Never enter real card numbers, CVVs, OTPs, or UPI PINs.
+                </p>
+
                 <div className="grid grid-cols-2 gap-2">
                   {CHECKOUT_PAYMENT_METHODS.map((method) => (
                     <button
@@ -769,14 +1094,14 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 </div>
 
                 {paymentMethod === 'UPI' && (
-                  <div>
+                  <div className="space-y-2">
                     <label htmlFor="checkout-upi" className="block text-xs font-semibold text-[#3E342B]">
-                      UPI ID (GPay / PhonePe / BHIM) *
+                      Simulated UPI Handle (No UPI PIN required) *
                     </label>
                     <input
                       id="checkout-upi"
                       type="text"
-                      placeholder="name@upi"
+                      placeholder="demo.buyer@okicici"
                       value={upiId}
                       onChange={(e) => {
                         setUpiId(e.target.value);
@@ -788,6 +1113,22 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                           : 'border-[#DFD3BF] focus:border-[#8B5E3C]'
                       }`}
                     />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-medium text-[#6C5E52]">Quick Demo UPI:</span>
+                      {DEMO_UPI_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setUpiId(preset);
+                            clearFieldError('upiId');
+                          }}
+                          className="rounded-md border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-0.5 font-mono text-[10px] text-[#3E342B] hover:border-[#8B5E3C]"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
                     {fieldErrors.upiId && (
                       <p className="mt-1 text-[11px] font-medium text-red-700">
                         {fieldErrors.upiId}
@@ -799,94 +1140,77 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 {paymentMethod === 'Card' && (
                   <div className="space-y-3 pt-1">
                     <div>
-                      <label htmlFor="checkout-card-number" className="block text-xs font-semibold text-[#3E342B]">
-                        Card Number (16 Digits) *
-                      </label>
-                      <input
-                        id="checkout-card-number"
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={19}
-                        placeholder="1234 5678 9012 3456"
-                        value={cardNumber}
-                        onChange={(e) => {
-                          setCardNumber(formatCardNumberDisplay(e.target.value));
-                          clearFieldError('cardNumber');
-                        }}
-                        className={`mt-1 w-full rounded-lg border bg-[#F7F2E8] px-3 py-2 font-mono text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:outline-none ${
-                          fieldErrors.cardNumber
-                            ? 'border-red-600 focus:border-red-600'
-                            : 'border-[#DFD3BF] focus:border-[#8B5E3C]'
-                        }`}
-                      />
-                      {fieldErrors.cardNumber && (
-                        <p className="mt-1 text-[11px] font-medium text-red-700">
-                          {fieldErrors.cardNumber}
-                        </p>
-                      )}
+                      <p className="block text-xs font-semibold text-[#3E342B]">
+                        Choose a Simulated Test Card *
+                      </p>
+                      <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                        {DEMO_CARD_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedDemoCardId(preset.id);
+                              setCardLast4(preset.last4);
+                              clearFieldError('cardLast4');
+                            }}
+                            className={`rounded-lg border px-2.5 py-2 text-left text-[11px] font-semibold transition-colors ${
+                              selectedDemoCardId === preset.id && cardLast4 === preset.last4
+                                ? 'border-[#8B5E3C] bg-[#8B5E3C]/10 text-[#8B5E3C]'
+                                : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C]/50'
+                            }`}
+                          >
+                            {preset.label} •••• {preset.last4}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label htmlFor="checkout-card-expiry" className="block text-xs font-semibold text-[#3E342B]">
-                          Expiry (MM/YY) *
+                        <label htmlFor="checkout-card-holder" className="block text-xs font-semibold text-[#3E342B]">
+                          Simulated Cardholder
                         </label>
                         <input
-                          id="checkout-card-expiry"
+                          id="checkout-card-holder"
                           type="text"
-                          inputMode="numeric"
-                          maxLength={5}
-                          placeholder="08/28"
-                          value={cardExpiry}
-                          onChange={(e) => {
-                            setCardExpiry(formatExpiryDisplay(e.target.value));
-                            clearFieldError('cardExpiry');
-                          }}
-                          className={`mt-1 w-full rounded-lg border bg-[#F7F2E8] px-3 py-2 font-mono text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:outline-none ${
-                            fieldErrors.cardExpiry
-                              ? 'border-red-600 focus:border-red-600'
-                              : 'border-[#DFD3BF] focus:border-[#8B5E3C]'
-                          }`}
+                          placeholder="Demo Cardholder"
+                          value={cardHolderName}
+                          onChange={(e) => setCardHolderName(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                         />
-                        {fieldErrors.cardExpiry && (
-                          <p className="mt-1 text-[11px] font-medium text-red-700">
-                            {fieldErrors.cardExpiry}
-                          </p>
-                        )}
                       </div>
 
                       <div>
-                        <label htmlFor="checkout-card-cvv" className="block text-xs font-semibold text-[#3E342B]">
-                          CVV (3 Digits) *
+                        <label htmlFor="checkout-card-last4" className="block text-xs font-semibold text-[#3E342B]">
+                          Test Card Last 4 Digits *
                         </label>
                         <input
-                          id="checkout-card-cvv"
-                          type="password"
+                          id="checkout-card-last4"
+                          type="text"
                           inputMode="numeric"
-                          maxLength={3}
-                          placeholder="•••"
-                          value={cardCvv}
+                          maxLength={4}
+                          placeholder="4242"
+                          value={cardLast4}
                           onChange={(e) => {
-                            setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 3));
-                            clearFieldError('cardCvv');
+                            setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4));
+                            clearFieldError('cardLast4');
                           }}
-                          className={`mt-1 w-full rounded-lg border bg-[#F7F2E8] px-3 py-2 font-mono text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:outline-none ${
-                            fieldErrors.cardCvv
+                          className={`mt-1 w-full rounded-lg border bg-[#F7F2E8] px-3 py-2 font-mono text-sm text-[#3E342B] focus:outline-none ${
+                            fieldErrors.cardLast4
                               ? 'border-red-600 focus:border-red-600'
                               : 'border-[#DFD3BF] focus:border-[#8B5E3C]'
                           }`}
                         />
-                        {fieldErrors.cardCvv && (
+                        {fieldErrors.cardLast4 && (
                           <p className="mt-1 text-[11px] font-medium text-red-700">
-                            {fieldErrors.cardCvv}
+                            {fieldErrors.cardLast4}
                           </p>
                         )}
                       </div>
                     </div>
 
-                    <p className="flex items-center gap-1.5 text-[11px] text-[#6C5E52]">
-                      <Lock className="h-3 w-3 shrink-0 text-[#5E5C3E]" />
-                      <span>Encrypted RuPay / Visa / Mastercard checkout. Only the last 4 digits are saved.</span>
+                    <p className="text-[11px] text-[#6C5E52]">
+                      Demo test card simulation only — no real card numbers, CVVs, or OTPs are collected or stored.
                     </p>
                   </div>
                 )}
@@ -894,7 +1218,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 {(paymentMethod === 'Net Banking' || paymentMethod === 'NetBanking') && (
                   <div>
                     <label htmlFor="checkout-bank" className="block text-xs font-semibold text-[#3E342B]">
-                      Select Indian Bank *
+                      Select Bank for Simulated Authorization *
                     </label>
                     <select
                       id="checkout-bank"
@@ -921,12 +1245,15 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         {fieldErrors.selectedBank}
                       </p>
                     )}
+                    <p className="mt-1 text-[11px] text-[#6C5E52]">
+                      Simulated Net Banking selection — no bank passwords or OTPs required.
+                    </p>
                   </div>
                 )}
 
                 {paymentMethod === 'Cash on Delivery' && (
                   <p className="rounded-lg border border-[#E9DDC8] bg-[#F7F2E8] px-3 py-2.5 text-xs text-[#6C5E52]">
-                    Pay ₹{total.toLocaleString('en-IN')} at delivery via UPI or cash after inspecting the craft seal. No advance payment details required.
+                    Pay ₹{total.toLocaleString('en-IN')} at delivery (recorded as COD Pending). No advance payment details required.
                   </p>
                 )}
               </div>
@@ -987,7 +1314,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 <CreditCard className="h-4 w-4" />
                 <span>Proceed to Checkout</span>
               </button>
-            ) : (
+            ) : step === 'checkout' ? (
               <div className="mt-4 flex gap-3">
                 <button
                   type="button"
@@ -1003,14 +1330,40 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 <button
                   type="submit"
                   form="checkout-form"
-                  disabled={submitting}
-                  className="flex-1 rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white hover:bg-[#744C2F] disabled:opacity-60"
+                  className="flex-1 rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white hover:bg-[#744C2F]"
                 >
-                  {submitting
-                    ? 'Verifying Payment...'
-                    : paymentMethod === 'Cash on Delivery'
-                      ? `Confirm COD Order — ₹${total.toLocaleString('en-IN')}`
-                      : `Pay ₹${total.toLocaleString('en-IN')} Now`}
+                  Review & Confirm Order →
+                </button>
+              </div>
+            ) : (
+              <div className="mt-4 flex gap-3">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setError(null);
+                    setStep('checkout');
+                  }}
+                  className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-4 py-3 text-sm font-medium text-[#3E342B] disabled:opacity-50"
+                >
+                  Edit Details
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void executeSimulatedPaymentAndOrder(false)}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white hover:bg-[#744C2F] disabled:opacity-60"
+                >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {submitting
+                      ? paymentMethod === 'Cash on Delivery'
+                        ? 'Confirming COD Order...'
+                        : 'Processing Simulated Payment...'
+                      : paymentMethod === 'Cash on Delivery'
+                        ? `Confirm COD Order — ₹${total.toLocaleString('en-IN')}`
+                        : `Pay ₹${total.toLocaleString('en-IN')} Now (Simulated)`}
+                  </span>
                 </button>
               </div>
             )}

@@ -28,6 +28,7 @@ interface ArtisanDashboardViewProps {
   orders: Order[];
   customRequests: CustomOrderRequest[];
   loggedInArtisanId?: string;
+  isAuthenticatedSeller?: boolean;
   onUploadProduct: (payload: Partial<Product>) => Promise<Product>;
   onUpdateProduct: (id: string, updates: Partial<Product>) => Promise<void>;
   onUpdateOrderStatus: (id: string, status: OrderStatus, artisanNote: string) => Promise<void>;
@@ -72,6 +73,7 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
   orders,
   customRequests,
   loggedInArtisanId,
+  isAuthenticatedSeller = false,
   onUploadProduct,
   onUpdateProduct,
   onUpdateOrderStatus,
@@ -108,20 +110,31 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
   const [motif, setMotif] = useState<ThreeDMotif>('floral');
   const [publishing, setPublishing] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Inline edits
+  // Inline edits & per-card feedback
   const [orderNotes, setOrderNotes] = useState<Record<string, string>>({});
   const [orderSavedId, setOrderSavedId] = useState<string | null>(null);
+  const [orderErrors, setOrderErrors] = useState<Record<string, string>>({});
+  const [customRequestSavedId, setCustomRequestSavedId] = useState<string | null>(null);
+  const [customRequestErrors, setCustomRequestErrors] = useState<Record<string, string>>({});
   const [priceEdits, setPriceEdits] = useState<Record<string, number>>({});
   const [stockEdits, setStockEdits] = useState<Record<string, number>>({});
   const [catalogSavedId, setCatalogSavedId] = useState<string | null>(null);
+  const [catalogErrors, setCatalogErrors] = useState<Record<string, string>>({});
 
-  const activeArtisan = artisans.find((a) => a.id === selectedArtisanId) ?? artisans[0];
-  const myProducts = products.filter((p) => p.artisanId === activeArtisan?.id);
-  const myOrders = orders.filter((o) =>
-    o.items.some((item) => item.artisanId === activeArtisan?.id),
-  );
-  const myCustomRequests = customRequests.filter((r) => r.artisanId === activeArtisan?.id);
+  const activeArtisan = isAuthenticatedSeller
+    ? (loggedInArtisanId ? artisans.find((a) => a.id === loggedInArtisanId) : undefined)
+    : (artisans.find((a) => a.id === selectedArtisanId) ?? artisans[0]);
+  const myProducts = activeArtisan
+    ? products.filter((p) => p.artisanId === activeArtisan.id)
+    : [];
+  const myOrders = activeArtisan
+    ? orders.filter((o) => o.items.some((item) => item.artisanId === activeArtisan.id))
+    : [];
+  const myCustomRequests = activeArtisan
+    ? customRequests.filter((r) => r.artisanId === activeArtisan.id)
+    : [];
 
   const activeOrdersCount = myOrders.filter((o) => o.status !== 'Delivered').length;
   const totalEarningsINR = myOrders.reduce((sum, o) => {
@@ -145,6 +158,8 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
     e.preventDefault();
     if (!activeArtisan || !title.trim()) return;
     setPublishing(true);
+    setUploadError(null);
+    setUploadSuccess(null);
     try {
       const originValue =
         originText.trim() || `${activeArtisan.city}, ${activeArtisan.state}`;
@@ -201,6 +216,8 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
       setTitle('');
       setDescription('');
       setUploadedImageUrl(undefined);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Unable to publish craft listing.');
     } finally {
       setPublishing(false);
     }
@@ -212,19 +229,82 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
     defaultNote?: string,
   ) => {
     const note = orderNotes[order.id] ?? defaultNote ?? order.artisanNote;
-    await onUpdateOrderStatus(order.id, nextStatus, note);
-    setOrderSavedId(order.id);
-    setTimeout(() => setOrderSavedId(null), 1600);
+    setOrderErrors((prev) => {
+      const next = { ...prev };
+      delete next[order.id];
+      return next;
+    });
+    try {
+      await onUpdateOrderStatus(order.id, nextStatus, note);
+      setOrderSavedId(order.id);
+      setTimeout(() => setOrderSavedId(null), 1600);
+    } catch (err) {
+      setOrderErrors((prev) => ({
+        ...prev,
+        [order.id]: err instanceof Error ? err.message : 'Unable to update order status.',
+      }));
+    }
+  };
+
+  const handleSaveCustomRequest = async (
+    req: CustomOrderRequest,
+    nextStatus: CustomOrderRequest['status'],
+  ) => {
+    setCustomRequestErrors((prev) => {
+      const next = { ...prev };
+      delete next[req.id];
+      return next;
+    });
+    try {
+      await onUpdateCustomRequest(req.id, nextStatus, req.estimatedPriceINR);
+      setCustomRequestSavedId(req.id);
+      setTimeout(() => setCustomRequestSavedId(null), 1600);
+    } catch (err) {
+      setCustomRequestErrors((prev) => ({
+        ...prev,
+        [req.id]: err instanceof Error ? err.message : 'Unable to update custom request.',
+      }));
+    }
   };
 
   const handleSaveCatalogItem = async (product: Product) => {
-    await onUpdateProduct(product.id, {
-      priceINR: priceEdits[product.id] ?? product.priceINR,
-      stock: stockEdits[product.id] ?? product.stock,
+    setCatalogErrors((prev) => {
+      const next = { ...prev };
+      delete next[product.id];
+      return next;
     });
-    setCatalogSavedId(product.id);
-    setTimeout(() => setCatalogSavedId(null), 1600);
+    try {
+      await onUpdateProduct(product.id, {
+        priceINR: priceEdits[product.id] ?? product.priceINR,
+        stock: stockEdits[product.id] ?? product.stock,
+      });
+      setCatalogSavedId(product.id);
+      setTimeout(() => setCatalogSavedId(null), 1600);
+    } catch (err) {
+      setCatalogErrors((prev) => ({
+        ...prev,
+        [product.id]: err instanceof Error ? err.message : 'Unable to update craft listing.',
+      }));
+    }
   };
+
+  if (isAuthenticatedSeller && !activeArtisan) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6">
+        <div className="rounded-2xl border border-[#DFD3BF] bg-white p-8">
+          <Store className="mx-auto h-8 w-8 text-[#8B5E3C]" />
+          <h1 className="mt-3 font-display text-2xl font-semibold text-[#3E342B]">
+            Artisan Workshop Profile Pending Setup
+          </h1>
+          <p className="mt-2 text-sm text-[#6C5E52]">
+            Your account has seller access enabled, but no linked workshop record was found in Supabase yet. Apply{' '}
+            <code className="rounded bg-[#F7F2E8] px-1.5 py-0.5 text-xs">supabase/schema.sql</code>{' '}
+            and complete workshop registration to manage listings and orders.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-10 sm:px-6">
@@ -243,21 +323,30 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2">
-            <Store className="h-4 w-4 text-[#8B5E3C]" />
-            <select
-              value={activeArtisan?.id ?? ''}
-              onChange={(e) => setSelectedArtisanId(e.target.value)}
-              aria-label="Switch studio workshop"
-              className="bg-transparent text-sm font-medium text-[#3E342B] focus:outline-none"
-            >
-              {artisans.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.workshopName} ({a.city})
-                </option>
-              ))}
-            </select>
-          </div>
+          {isAuthenticatedSeller && activeArtisan ? (
+            <div className="flex items-center gap-2 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2">
+              <Store className="h-4 w-4 text-[#8B5E3C]" />
+              <span className="text-sm font-medium text-[#3E342B]">
+                {activeArtisan.workshopName} ({activeArtisan.city})
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2">
+              <Store className="h-4 w-4 text-[#8B5E3C]" />
+              <select
+                value={activeArtisan?.id ?? ''}
+                onChange={(e) => setSelectedArtisanId(e.target.value)}
+                aria-label="Switch studio workshop"
+                className="bg-transparent text-sm font-medium text-[#3E342B] focus:outline-none"
+              >
+                {artisans.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.workshopName} ({a.city})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {activeArtisan && (
             <button
@@ -332,6 +421,15 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
               <span>{uploadSuccess}</span>
               <button type="button" onClick={() => setUploadSuccess(null)} className="underline">
                 OK
+              </button>
+            </div>
+          )}
+
+          {uploadError && (
+            <div className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+              <span>{uploadError}</span>
+              <button type="button" onClick={() => setUploadError(null)} className="underline">
+                Dismiss
               </button>
             </div>
           )}
@@ -576,7 +674,9 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
                       <div>
                         <p className="font-mono text-xs text-[#6C5E52]">
                           {order.id} · {order.buyerName} ({order.city}) ·{' '}
-                          <span className="font-semibold text-[#8B5E3C]">{order.status}</span>
+                          <span className="font-semibold text-[#8B5E3C]">{order.status}</span> ·{' '}
+                          <span className="text-[#5E5C3E]">{order.paymentStatus}</span>
+                          {order.paymentReference ? ` · ${order.paymentReference}` : ''}
                         </p>
                         <h3 className="mt-0.5 font-display text-base font-semibold text-[#3E342B]">
                           {order.items.map((i) => `${i.title} ×${i.quantity}`).join(', ')}
@@ -638,6 +738,11 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
                         )}
                       </button>
                     </div>
+                    {orderErrors[order.id] && (
+                      <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-800">
+                        {orderErrors[order.id]}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -689,9 +794,7 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
                       <button
                         key={btn.value}
                         type="button"
-                        onClick={() =>
-                          onUpdateCustomRequest(req.id, btn.value, req.estimatedPriceINR)
-                        }
+                        onClick={() => void handleSaveCustomRequest(req, btn.value)}
                         className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                           req.status === btn.value
                             ? 'bg-[#8B5E3C] text-white'
@@ -701,7 +804,18 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
                         {btn.label}
                       </button>
                     ))}
+                    {customRequestSavedId === req.id && (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E5C3E]">
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Saved</span>
+                      </span>
+                    )}
                   </div>
+                  {customRequestErrors[req.id] && (
+                    <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-800">
+                      {customRequestErrors[req.id]}
+                    </p>
+                  )}
                 </div>
               ))
             )}
@@ -762,6 +876,11 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
                     <span>{catalogSavedId === product.id ? 'Saved' : 'Save'}</span>
                   </button>
                 </div>
+                {catalogErrors[product.id] && (
+                  <p className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-800">
+                    {catalogErrors[product.id]}
+                  </p>
+                )}
               </div>
             </div>
           ))}

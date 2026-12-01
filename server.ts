@@ -233,12 +233,46 @@ async function startServer() {
 
   app.post('/api/orders', (req, res) => {
     const db = ensureDb();
-    const payload = req.body as Partial<Order>;
+    const payload = req.body as Partial<Order> & { idempotencyKey?: string };
     if (!payload.buyerName || !payload.shippingAddress || !payload.items || payload.items.length === 0) {
       res.status(400).json({ error: 'Buyer name, shipping address, and at least one item are required.' });
       return;
     }
-    const subtotalINR = payload.items.reduce((acc, item) => acc + item.priceINR * item.quantity, 0);
+
+    if (payload.idempotencyKey) {
+      const existing = db.orders.find(
+        (o) => (o as Order & { idempotencyKey?: string }).idempotencyKey === payload.idempotencyKey,
+      );
+      if (existing) {
+        res.status(200).json(existing);
+        return;
+      }
+    }
+
+    const trustedItems = [];
+    for (const item of payload.items) {
+      if (!item.quantity || item.quantity <= 0) {
+        res.status(400).json({ error: 'Item quantity must be at least 1.' });
+        return;
+      }
+      const prod = db.products.find((p) => p.id === item.productId);
+      if (prod) {
+        if (prod.stock < item.quantity) {
+          res.status(400).json({ error: `Insufficient stock for ${prod.title} (available: ${prod.stock}).` });
+          return;
+        }
+        trustedItems.push({
+          ...item,
+          title: prod.title,
+          priceINR: prod.priceINR,
+          artisanId: prod.artisanId,
+        });
+      } else {
+        trustedItems.push(item);
+      }
+    }
+
+    const subtotalINR = trustedItems.reduce((acc, item) => acc + item.priceINR * item.quantity, 0);
     const shippingINR = subtotalINR >= 2500 ? 0 : 180;
     const totalINR = subtotalINR + shippingINR;
     const isCod = payload.paymentMethod === 'Cash on Delivery';
@@ -246,7 +280,12 @@ async function startServer() {
     const deliveryDate = new Date();
     deliveryDate.setDate(deliveryDate.getDate() + (payload.isCustomOrder ? 14 : 7));
 
-    const newOrder: Order = {
+    const paymentMethod = payload.paymentMethod || 'UPI';
+    const paymentReference =
+      payload.paymentReference?.trim() ||
+      `${isCod ? 'COD-REF' : 'SIM-TXN'}-${Date.now().toString(36).toUpperCase().slice(-6)}-${Math.floor(1000 + Math.random() * 8999)}`;
+
+    const newOrder: Order & { idempotencyKey?: string } = {
       id: `CM-2026-${Math.floor(1000 + Math.random() * 8999)}`,
       createdAt: new Date().toISOString(),
       buyerName: payload.buyerName.trim(),
@@ -255,25 +294,27 @@ async function startServer() {
       shippingAddress: payload.shippingAddress.trim(),
       city: payload.city?.trim() || 'Jaipur',
       pincode: payload.pincode?.trim() || '302001',
-      paymentMethod: payload.paymentMethod || 'UPI',
+      paymentMethod,
       ...(payload.paymentDetail?.trim()
         ? { paymentDetail: payload.paymentDetail.trim() }
         : {}),
-      paymentStatus: isCod ? 'COD Pending' : 'Paid',
+      paymentReference,
+      paymentStatus: isCod ? 'COD Pending' : 'Simulated Paid',
       status: isCod ? 'Placed' : 'Paid',
-      items: payload.items,
+      items: trustedItems,
       subtotalINR,
       shippingINR,
       totalINR,
       trackingCode: `IND-CRAFT-${Math.floor(10000 + Math.random() * 89999)}`,
       artisanNote: isCod
-        ? 'Order received by workshop. Preparing materials for dispatch.'
-        : 'Online payment verified. Artisan workshop notified to begin preparation.',
+        ? 'COD order received by workshop. Preparing materials for dispatch.'
+        : 'Simulated online payment confirmed. Artisan workshop notified to begin preparation.',
       estimatedDelivery: deliveryDate.toISOString().slice(0, 10),
       isCustomOrder: Boolean(payload.isCustomOrder),
+      ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {}),
     };
 
-    for (const item of payload.items) {
+    for (const item of trustedItems) {
       const p = db.products.find((prod) => prod.id === item.productId);
       if (p) {
         p.stock = Math.max(0, p.stock - item.quantity);

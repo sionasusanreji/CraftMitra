@@ -20,6 +20,10 @@ export interface UserSession {
   hasSellerAccess: boolean;
   activeMode: ActiveAccountMode;
   artisanId?: string;
+  phone?: string;
+  defaultAddress?: string;
+  defaultCity?: string;
+  defaultPincode?: string;
 }
 
 export type StudioCraftId = 'vase' | 'lamp' | 'textile' | 'sculpture' | 'tote';
@@ -188,6 +192,8 @@ export interface OrderItem {
   priceINR: number;
   quantity: number;
   artisanId: string;
+  artisanName?: string;
+  workshopName?: string;
   customNote?: string;
   threeDConfig?: ThreeDConfig;
 }
@@ -203,7 +209,8 @@ export interface Order {
   pincode: string;
   paymentMethod: PaymentMethod;
   paymentDetail?: string;
-  paymentStatus: 'Paid' | 'COD Pending';
+  paymentReference?: string;
+  paymentStatus: 'Paid' | 'Simulated Paid' | 'COD Pending' | 'Pending' | 'Failed';
   status: OrderStatus;
   items: OrderItem[];
   subtotalINR: number;
