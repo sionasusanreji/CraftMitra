@@ -2423,7 +2423,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                       ))}
                     </div>
 
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <input
                         type="text"
                         value={refineInput}
@@ -2436,13 +2436,13 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                           }
                         }}
                         placeholder={t('studio.refineInputPlaceholder')}
-                        className="min-w-0 flex-1 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
+                        className="min-w-[180px] flex-1 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
                       />
                       <button
                         type="button"
                         disabled={refining}
                         onClick={() => void handleRefineDesign()}
-                        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#5E5C3E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4B4930] disabled:opacity-60"
+                        className="inline-flex max-w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#5E5C3E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4B4930] disabled:opacity-60 sm:whitespace-nowrap"
                       >
                         {refining ? (
                           <>
@@ -2821,16 +2821,16 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                             ? t('studio.designSaved')
                             : t('studio.saveDesign')
                         }
-                        className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
+                        className={`inline-flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-3 text-center text-sm font-semibold transition-colors sm:w-auto sm:whitespace-nowrap ${
                           isCurrentDesignSaved
                             ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white hover:bg-[#4B4930]'
                             : 'border-[#8B5E3C]/50 bg-white text-[#8B5E3C] hover:bg-[#8B5E3C]/10'
                         }`}
                       >
                         {isCurrentDesignSaved ? (
-                          <Check className="h-4 w-4" />
+                          <Check className="h-4 w-4 shrink-0" />
                         ) : (
-                          <Bookmark className="h-4 w-4" />
+                          <Bookmark className="h-4 w-4 shrink-0" />
                         )}
                         <span>{isCurrentDesignSaved ? t('studio.designSaved') : t('studio.saveDesign')}</span>
                       </button>
@@ -2838,9 +2838,9 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                     <button
                       type="button"
                       onClick={handleMatchWithArtisan}
-                      className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-5 py-3 text-center text-sm font-semibold text-white transition-colors hover:bg-[#744C2F] sm:w-auto sm:shrink-0 sm:whitespace-nowrap"
                     >
-                      <UserCheck className="h-4 w-4" />
+                      <UserCheck className="h-4 w-4 shrink-0" />
                       <span>{t('studio.matchWithArtisanBtn')}</span>
                     </button>
                   </div>
@@ -3127,7 +3127,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                                 ? t('studio.designSaved')
                                 : t('studio.saveDesign')
                             }
-                            className={`inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
+                            className={`inline-flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-3 text-center text-sm font-semibold transition-colors sm:w-auto sm:shrink-0 sm:whitespace-nowrap ${
                               isCurrentDesignSaved
                                 ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white hover:bg-[#4B4930]'
                                 : 'border-[#8B5E3C]/50 bg-white text-[#8B5E3C] hover:bg-[#8B5E3C]/10'

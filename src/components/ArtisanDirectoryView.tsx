@@ -163,27 +163,27 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
       {/* Search + City Dropdown & Sort Selector + Craft Type Filters */}
       <div className="space-y-4 rounded-2xl border border-[#DFD3BF] bg-white p-5">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-[220px] flex-1">
+          <div className="relative min-w-0 w-full flex-1 sm:min-w-[220px]">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6C5E52]" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={t('directory.searchPlaceholder')}
-              className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-3 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-3 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center gap-2">
-            <MapPin className="h-4 w-4 text-[#8B5E3C]" />
-            <label htmlFor="artisan-city-filter" className="text-xs font-semibold text-[#6C5E52]">
+          <div className="flex w-full min-w-0 max-w-full items-center gap-2 sm:w-auto">
+            <MapPin className="h-4 w-4 shrink-0 text-[#8B5E3C]" />
+            <label htmlFor="artisan-city-filter" className="shrink-0 text-xs font-semibold text-[#6C5E52]">
               {t('directory.cityLabel')}
             </label>
             <select
               id="artisan-city-filter"
               value={cityFilter}
               onChange={(e) => setCityFilter(e.target.value)}
-              className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
+              className="min-w-0 flex-1 truncate rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none sm:max-w-[200px]"
             >
               {cityOptions.map((city) => (
                 <option key={city} value={city}>
@@ -193,16 +193,16 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
-            <ArrowUpDown className="h-4 w-4 text-[#6C5E52]" />
-            <label htmlFor="artisan-sort-by" className="text-xs font-semibold text-[#6C5E52]">
+          <div className="flex w-full min-w-0 max-w-full items-center gap-2 sm:w-auto">
+            <ArrowUpDown className="h-4 w-4 shrink-0 text-[#6C5E52]" />
+            <label htmlFor="artisan-sort-by" className="shrink-0 text-xs font-semibold text-[#6C5E52]">
               {t('catalog.sortByLabel')}
             </label>
             <select
               id="artisan-sort-by"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as ArtisanSortOption)}
-              className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
+              className="min-w-0 flex-1 truncate rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none sm:max-w-[220px]"
             >
               <option value="nearest">{t('directory.sortNearest')}</option>
               <option value="rating">{t('directory.sortRating')}</option>
@@ -218,7 +218,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
               key={type}
               type="button"
               onClick={() => setCraftFilter(type)}
-              className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`max-w-full rounded-lg px-3 py-1.5 text-center text-xs font-semibold transition-colors sm:whitespace-nowrap ${
                 craftFilter === type
                   ? 'bg-[#8B5E3C] text-white'
                   : 'bg-[#F7F2E8] text-[#6C5E52] hover:bg-[#E9DDC8] hover:text-[#3E342B]'

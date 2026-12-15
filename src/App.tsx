@@ -2155,12 +2155,12 @@ export default function App() {
     <div className="min-h-screen bg-[#F7F2E8] text-[#3E342B]">
       {/* Role-Aware Top Navigation Bar */}
       <header className="sticky top-0 z-40 border-b border-[#DFD3BF] bg-[#F7F2E8]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-4 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-2 gap-y-2.5 px-3 py-2.5 sm:gap-x-4 sm:px-6 sm:py-3">
           {/* Logo */}
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="font-display text-xl font-bold tracking-tight text-[#3E342B] whitespace-nowrap shrink-0 sm:text-2xl"
+            className="order-1 font-display text-xl font-bold tracking-tight text-[#3E342B] whitespace-nowrap shrink-0 sm:text-2xl"
           >
             CraftMitra
           </button>
@@ -2169,7 +2169,7 @@ export default function App() {
           {activePage !== 'artisan-dashboard' ? (
             <form
               onSubmit={handleAISearch}
-              className="hidden max-w-sm flex-1 items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-1.5 md:flex"
+              className="order-3 hidden w-full min-w-0 items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-1.5 md:flex lg:order-2 lg:w-auto lg:min-w-[260px] lg:max-w-md lg:flex-1"
             >
               <Search className="h-3.5 w-3.5 shrink-0 text-[#6C5E52]" />
               <input
@@ -2186,7 +2186,7 @@ export default function App() {
                 }}
                 placeholder={t('nav.searchPlaceholder')}
                 aria-label={t('nav.searchAria')}
-                className="w-full bg-transparent text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:outline-none"
+                className="min-w-0 w-full flex-1 bg-transparent text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:outline-none"
               />
               {searchQuery && (
                 <button
@@ -2194,7 +2194,7 @@ export default function App() {
                   onClick={clearActiveSearch}
                   aria-label={t('nav.clearSearchAria')}
                   title={t('nav.clearSearchTitle')}
-                  className="inline-flex items-center justify-center rounded p-0.5 text-[#8A7B6D] hover:bg-[#E9DDC8] hover:text-[#3E342B]"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#8A7B6D] hover:bg-[#E9DDC8] hover:text-[#3E342B]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -2213,7 +2213,7 @@ export default function App() {
                     ? t('search.voiceStopAria')
                     : t('search.voiceStartTitle', { locale: headerVoiceSearch.speechLocale })
                 }
-                className={`inline-flex items-center justify-center rounded p-1 transition-colors ${
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded transition-colors ${
                   headerVoiceSearch.isListening
                     ? 'bg-[#B83B2B]/15 text-[#B83B2B] animate-pulse'
                     : headerVoiceSearch.isSupported
@@ -2229,7 +2229,7 @@ export default function App() {
               </button>
               <label
                 title={t('nav.uploadRefTitle')}
-                className="inline-flex cursor-pointer items-center justify-center rounded p-1 text-[#6C5E52] hover:bg-[#E9DDC8] hover:text-[#8B5E3C]"
+                className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[#6C5E52] hover:bg-[#E9DDC8] hover:text-[#8B5E3C]"
               >
                 <Camera className="h-3.5 w-3.5" />
                 <input
@@ -2242,7 +2242,7 @@ export default function App() {
               <button
                 type="submit"
                 disabled={aiSearching}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-[#8B5E3C] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#744C2F] disabled:opacity-60"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[#8B5E3C] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#744C2F] disabled:opacity-60"
               >
                 {aiSearching ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -2254,41 +2254,9 @@ export default function App() {
             </form>
           ) : null}
 
-          {/* Smooth-Scroll Section Links */}
-          <nav className="hidden items-center gap-4 text-xs font-semibold text-[#6C5E52] xl:flex">
-            <button
-              type="button"
-              onClick={() => jumpToSection('marketplace')}
-              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
-            >
-              {t('nav.explore')}
-            </button>
-            <button
-              type="button"
-              onClick={() => jumpToSection('local-discovery')}
-              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
-            >
-              {t('nav.aroundMe')}
-            </button>
-            <button
-              type="button"
-              onClick={() => jumpToSection('meet-makers')}
-              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
-            >
-              {t('nav.artisans')}
-            </button>
-            <button
-              type="button"
-              onClick={() => jumpToSection('trash-to-art')}
-              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
-            >
-              {t('nav.trashIntoArt')}
-            </button>
-          </nav>
-
           {/* Right Action Controls: Language, Orders, Cart, Login/Profile */}
-          <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
-            <div className="hidden sm:block">
+          <div className="order-2 ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2 lg:order-3 lg:ml-0">
+            <div className="hidden shrink-0 sm:block">
               <LanguageSelector
                 compact
                 currentLanguage={currentLanguage}
@@ -2299,9 +2267,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTrackingOpen(true)}
-              className="hidden items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8] sm:inline-flex"
+              className="hidden items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8] xl:inline-flex"
             >
-              <Package className="h-3.5 w-3.5 text-[#5E5C3E]" />
+              <Package className="h-3.5 w-3.5 shrink-0 text-[#5E5C3E]" />
               <span>{t('nav.trackOrders')}</span>
             </button>
 
@@ -2311,8 +2279,9 @@ export default function App() {
               aria-label={t('nav.openCartAria')}
               className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-2 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8] sm:px-3"
             >
-              <ShoppingBag className="h-3.5 w-3.5 text-[#8B5E3C]" />
-              <span className="font-mono tabular-nums">
+              <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
+              <span className="font-mono tabular-nums sm:hidden">{totalBagCount}</span>
+              <span className="hidden font-mono tabular-nums sm:inline">
                 {t('nav.cartCount', { count: totalBagCount })}
               </span>
             </button>
@@ -2332,28 +2301,28 @@ export default function App() {
                 onClick={() => openAuthModal({ tab: 'login', role: 'buyer' })}
                 className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#8B5E3C] px-2.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F] sm:px-3.5"
               >
-                <LogIn className="h-3.5 w-3.5" />
+                <LogIn className="h-3.5 w-3.5 shrink-0" />
                 <span>
                   {t('nav.login')}
-                  <span className="hidden sm:inline">{t('nav.loginRegisterSlash')}</span>
+                  <span className="hidden lg:inline">{t('nav.loginRegisterSlash')}</span>
                 </span>
               </button>
             ) : authRole === 'artisan' ? (
-              <div className="relative" ref={profileMenuRef}>
+              <div className="relative min-w-0" ref={profileMenuRef}>
                 <button
                   type="button"
                   onClick={() => setProfileMenuOpen((v) => !v)}
                   aria-expanded={profileMenuOpen}
                   aria-haspopup="menu"
-                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#8B5E3C] bg-[#8B5E3C] px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#744C2F]"
+                  className="inline-flex max-w-[140px] items-center gap-1.5 rounded-full border border-[#8B5E3C] bg-[#8B5E3C] px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#744C2F] sm:max-w-[210px] sm:gap-2 sm:px-3"
                 >
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/20 text-[11px] font-bold text-white">
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/20 text-[11px] font-bold text-white">
                     {getInitials(currentUser.name)}
                   </span>
-                  <span>
+                  <span className="truncate">
                     {getInitials(currentUser.name)} • {t('nav.artisanStudioSuffix')}
                   </span>
-                  <ChevronDown className="h-3.5 w-3.5 text-white/90" />
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/90" />
                 </button>
 
                 {profileMenuOpen && (
@@ -2425,21 +2394,21 @@ export default function App() {
                 )}
               </div>
             ) : (
-              <div className="relative" ref={profileMenuRef}>
+              <div className="relative min-w-0" ref={profileMenuRef}>
                 <button
                   type="button"
                   onClick={() => setProfileMenuOpen((v) => !v)}
                   aria-expanded={profileMenuOpen}
                   aria-haspopup="menu"
-                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-[#DFD3BF] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:bg-[#E9DDC8]/50"
+                  className="inline-flex max-w-[140px] items-center gap-1.5 rounded-full border border-[#DFD3BF] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:bg-[#E9DDC8]/50 sm:max-w-[200px] sm:gap-2"
                 >
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#8B5E3C] text-[11px] font-bold text-white">
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#8B5E3C] text-[11px] font-bold text-white">
                     {getInitials(currentUser.name)}
                   </span>
-                  <span>
+                  <span className="truncate">
                     {getInitials(currentUser.name)} • {getFirstName(currentUser.name)}
                   </span>
-                  <ChevronDown className="h-3.5 w-3.5 text-[#6C5E52]" />
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6C5E52]" />
                 </button>
 
                 {profileMenuOpen && (
@@ -2506,12 +2475,46 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label={t('nav.toggleMobileMenuAria')}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#DFD3BF] bg-white xl:hidden"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DFD3BF] bg-white xl:hidden"
             >
               {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
           </div>
         </div>
+
+        {/* Desktop Smooth-Scroll Section Links */}
+        <nav className="hidden border-t border-[#E9DDC8]/80 bg-[#FAF6F0]/75 xl:block">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-center gap-x-7 gap-y-1.5 px-6 py-2 text-xs font-semibold text-[#6C5E52]">
+            <button
+              type="button"
+              onClick={() => jumpToSection('marketplace')}
+              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
+            >
+              {t('nav.explore')}
+            </button>
+            <button
+              type="button"
+              onClick={() => jumpToSection('local-discovery')}
+              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
+            >
+              {t('nav.aroundMe')}
+            </button>
+            <button
+              type="button"
+              onClick={() => jumpToSection('meet-makers')}
+              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
+            >
+              {t('nav.artisans')}
+            </button>
+            <button
+              type="button"
+              onClick={() => jumpToSection('trash-to-art')}
+              className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
+            >
+              {t('nav.trashIntoArt')}
+            </button>
+          </div>
+        </nav>
 
         {/* Attached Visual Search & Voice Search Notice */}
         {(searchImage || aiSearchError || headerVoiceSearch.isListening || headerVoiceSearch.error) && (
@@ -2574,9 +2577,9 @@ export default function App() {
           <div className="border-t border-[#DFD3BF] bg-white px-4 py-4 xl:hidden">
             <form
               onSubmit={handleAISearch}
-              className="mb-3 flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-1.5 md:hidden"
+              className="mb-3 flex min-w-0 items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-1.5 md:hidden"
             >
-              <Search className="h-3.5 w-3.5 text-[#6C5E52]" />
+              <Search className="h-3.5 w-3.5 shrink-0 text-[#6C5E52]" />
               <input
                 type="text"
                 value={searchQuery}
@@ -2590,14 +2593,14 @@ export default function App() {
                   }
                 }}
                 placeholder={t('nav.searchPlaceholderMobile')}
-                className="w-full bg-transparent text-xs focus:outline-none"
+                className="min-w-0 w-full flex-1 bg-transparent text-xs focus:outline-none"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={clearActiveSearch}
                   aria-label={t('nav.clearSearchAria')}
-                  className="p-0.5 text-[#8A7B6D] hover:text-[#3E342B]"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#8A7B6D] hover:text-[#3E342B]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -2616,7 +2619,7 @@ export default function App() {
                     ? t('search.voiceStopAria')
                     : t('search.voiceStartTitle', { locale: headerVoiceSearch.speechLocale })
                 }
-                className={`inline-flex items-center justify-center rounded p-1 transition-colors ${
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded transition-colors ${
                   headerVoiceSearch.isListening
                     ? 'bg-[#B83B2B]/15 text-[#B83B2B] animate-pulse'
                     : headerVoiceSearch.isSupported
@@ -2630,7 +2633,7 @@ export default function App() {
                   <Mic className="h-3.5 w-3.5" />
                 )}
               </button>
-              <label className="cursor-pointer p-1 text-[#6C5E52]">
+              <label className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-[#6C5E52]">
                 <Camera className="h-3.5 w-3.5" />
                 <input
                   type="file"
@@ -2641,7 +2644,7 @@ export default function App() {
               </label>
               <button
                 type="submit"
-                className="rounded bg-[#8B5E3C] px-2.5 py-1 text-[11px] font-semibold text-white"
+                className="shrink-0 whitespace-nowrap rounded bg-[#8B5E3C] px-2.5 py-1 text-[11px] font-semibold text-white"
               >
                 {t('nav.matchButton')}
               </button>
@@ -2889,16 +2892,16 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => jumpToSection('marketplace')}
-                    className="whitespace-nowrap rounded-lg bg-[#8B5E3C] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
+                    className="max-w-full rounded-lg bg-[#8B5E3C] px-6 py-3 text-center text-sm font-semibold text-white transition-colors hover:bg-[#744C2F] sm:whitespace-nowrap"
                   >
                     {t('home.exploreCraftsBtn')}
                   </button>
                   <button
                     type="button"
                     onClick={openScratchCustomStudio}
-                    className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#A3A17A]/50 bg-[#F7F2E8] px-5 py-3 text-sm font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
+                    className="inline-flex max-w-full items-center justify-center gap-2 rounded-lg border border-[#A3A17A]/50 bg-[#F7F2E8] px-5 py-3 text-center text-sm font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8] sm:whitespace-nowrap"
                   >
-                    <Sparkles className="h-4 w-4 text-[#8B5E3C]" />
+                    <Sparkles className="h-4 w-4 shrink-0 text-[#8B5E3C]" />
                     <span>{t('home.aiCustomStudioBtn')}</span>
                   </button>
                 </div>
@@ -2963,13 +2966,13 @@ export default function App() {
 
             {/* Category Filter Bar + Featured / Price Sort */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[#E9DDC8] p-1.5">
+              <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl bg-[#E9DDC8] p-1.5">
                 {FILTER_TABS.map((tab) => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => setActiveFilter(tab)}
-                    className={`whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    className={`max-w-full rounded-lg px-3.5 py-2 text-center text-xs font-semibold transition-colors sm:whitespace-nowrap ${
                       activeFilter === tab
                         ? 'border border-[#A3A17A]/60 bg-white text-[#3E342B] shadow-sm'
                         : 'text-[#6C5E52] hover:text-[#3E342B]'
@@ -2981,9 +2984,9 @@ export default function App() {
               </div>
 
               {/* Sort by dropdown */}
-              <div className="flex items-center gap-2 rounded-xl border border-[#DFD3BF] bg-white px-3 py-2">
-                <ArrowUpDown className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                <label htmlFor="explore-sort" className="text-xs font-semibold text-[#6C5E52]">
+              <div className="flex w-full min-w-0 max-w-full items-center gap-2 rounded-xl border border-[#DFD3BF] bg-white px-3 py-2 sm:w-auto">
+                <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
+                <label htmlFor="explore-sort" className="shrink-0 text-xs font-semibold text-[#6C5E52]">
                   {t('common.sortBy')}
                 </label>
                 <select
@@ -2992,7 +2995,7 @@ export default function App() {
                   onChange={(e) =>
                     setExploreSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc')
                   }
-                  className="bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none"
+                  className="min-w-0 flex-1 truncate bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none sm:max-w-[220px]"
                 >
                   <option value="featured">{t('home.sortFeatured')}</option>
                   <option value="price-asc">{t('home.sortPriceAsc')}</option>

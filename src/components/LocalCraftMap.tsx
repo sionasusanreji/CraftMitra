@@ -194,7 +194,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
             <p className="text-xs text-[#6C5E52]">{geoNotice}</p>
           )}
 
-          <div className="flex items-center gap-1 self-start rounded-lg bg-[#E9DDC8] p-1">
+          <div className="flex max-w-full flex-wrap items-center gap-1 self-start rounded-lg bg-[#E9DDC8] p-1">
             {[
               { id: 'all', label: t('directory.radiusAll') },
               { id: '800', label: t('directory.radius800') },
@@ -204,7 +204,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setRadiusFilter(tab.id as 'all' | '800' | '300')}
-                className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                className={`max-w-full rounded-md px-2.5 py-1 text-xs font-semibold transition-colors sm:px-3 sm:whitespace-nowrap ${
                   radiusFilter === tab.id
                     ? 'bg-white text-[#3E342B] shadow-sm'
                     : 'text-[#6C5E52] hover:text-[#3E342B]'
@@ -247,8 +247,8 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                       : 'border-[#DFD3BF] bg-white hover:bg-[#F7F2E8]'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-4">
-                    <div>
+                  <div className="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-4">
+                    <div className="min-w-0 flex-1">
                       <p className="text-xs text-[#6C5E52]">
                         {t(`common.galleryTypes.${artisan.galleryType}`, { defaultValue: artisan.galleryType })} · {artisan.city}, {artisan.state}
                       </p>
@@ -259,12 +259,14 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                         {artisan.name} · {artisan.visitingHours}
                       </p>
                     </div>
-                    <div className="shrink-0 text-right">
-                      <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-[#8B5E3C]">
-                        <MapPin className="h-3.5 w-3.5" />
-                        {formatDistanceKm(distanceKm, (distance) =>
-                          t('directory.kmAway', { distance }),
-                        )}
+                    <div className="max-w-full text-left sm:shrink-0 sm:text-right">
+                      <span className="inline-flex flex-wrap items-center gap-1 font-mono text-xs font-semibold tabular-nums text-[#8B5E3C]">
+                        <MapPin className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {formatDistanceKm(distanceKm, (distance) =>
+                            t('directory.kmAway', { distance }),
+                          )}
+                        </span>
                       </span>
                     </div>
                   </div>

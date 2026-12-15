@@ -97,12 +97,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     >
       <div className="relative max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-[#DFD3BF] bg-[#F7F2E8] shadow-xl">
         {/* Sticky Modal Top Header with Interactive Tabs */}
-        <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD3BF] bg-[#F7F2E8] px-6 py-4">
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#E9DDC8] p-1">
+        <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD3BF] bg-[#F7F2E8] px-4 py-4 sm:px-6">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-lg bg-[#E9DDC8] p-1">
             <button
               type="button"
               onClick={() => setActiveTab('overview')}
-              className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`max-w-full rounded-md px-3.5 py-1.5 text-center text-xs font-semibold transition-colors sm:whitespace-nowrap ${
                 activeTab === 'overview'
                   ? 'bg-white text-[#3E342B] shadow-sm'
                   : 'text-[#6C5E52] hover:text-[#3E342B]'
@@ -113,25 +113,25 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('3d')}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-3.5 py-1.5 text-center text-xs font-semibold transition-colors sm:whitespace-nowrap ${
                 activeTab === '3d'
                   ? 'bg-white text-[#3E342B] shadow-sm'
                   : 'text-[#6C5E52] hover:text-[#3E342B]'
               }`}
             >
-              <Box className="h-3.5 w-3.5" />
+              <Box className="h-3.5 w-3.5 shrink-0" />
               <span>{t('product.threeDModelPreview')}</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('custom-ai')}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-md px-3.5 py-1.5 text-center text-xs font-semibold transition-colors sm:whitespace-nowrap ${
                 activeTab === 'custom-ai'
                   ? 'bg-white text-[#3E342B] shadow-sm'
                   : 'text-[#6C5E52] hover:text-[#3E342B]'
               }`}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span>{t('product.aiCustomDesignTab')}</span>
             </button>
           </div>
@@ -161,9 +161,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           </div>
         ) : (
           /* Tabs 1 & 2: Two-Column Product Detail + Craft DNA / 3D Viewer + Purchase Module */
-          <div className="grid grid-cols-1 gap-8 p-6 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-8 p-4 sm:p-6 lg:grid-cols-12">
             {/* Left Column: Gallery or 3D Model + Craft DNA Breakdown */}
-            <div className="space-y-6 lg:col-span-7">
+            <div className="min-w-0 space-y-6 lg:col-span-7">
               <div className="overflow-hidden rounded-xl border border-[#DFD3BF] bg-white">
                 {activeTab === '3d' ? (
                   <Craft3DViewer
@@ -229,7 +229,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-5 grid grid-cols-3 gap-3 border-t border-[#E9DDC8] pt-4">
+                <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[#E9DDC8] pt-4 sm:grid-cols-3">
                   <div>
                     <p className="text-xs text-[#6C5E52]">{t('product.craftingTimeLabel')}</p>
                     <p className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#3E342B]">

@@ -1012,8 +1012,8 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 )}
 
                 {/* Colors, Dimensions & Craft Controls */}
-                <div className="grid grid-cols-3 gap-2 pt-2">
-                  <div>
+                <div className="grid grid-cols-1 gap-2.5 pt-2 sm:grid-cols-3">
+                  <div className="min-w-0">
                     <label className="block text-[11px] text-[#6C5E52]">{t('product.formLabel')}</label>
                     <select
                       value={config.shape}
@@ -1022,7 +1022,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                         setManualShapeOverride(nextShape);
                         setConfig({ ...config, shape: nextShape });
                       }}
-                      className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
+                      className="mt-1 w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                     >
                       <option value="vase">{t('product.shapes.vase')}</option>
                       <option value="textile">{t('product.shapes.textile')}</option>
@@ -1036,14 +1036,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       <option value="concept">{t('product.shapes.concept')}</option>
                     </select>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] text-[#6C5E52]">{t('product.materialLabel')}</label>
                     <select
                       value={config.materialType}
                       onChange={(e) =>
                         setConfig({ ...config, materialType: e.target.value as ThreeDMaterial })
                       }
-                      className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
+                      className="mt-1 w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                     >
                       <option value="ceramic">{t('product.materials.ceramic')}</option>
                       <option value="brass">{t('product.materials.brass')}</option>
@@ -1052,14 +1052,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       <option value="terracotta">{t('product.materials.terracotta')}</option>
                     </select>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label className="block text-[11px] text-[#6C5E52]">{t('product.motifLabel')}</label>
                     <select
                       value={config.patternMotif}
                       onChange={(e) =>
                         setConfig({ ...config, patternMotif: e.target.value as ThreeDMotif })
                       }
-                      className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
+                      className="mt-1 w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                     >
                       <option value="floral">{t('product.motifs.floral')}</option>
                       <option value="geometric">{t('product.motifs.geometric')}</option>
@@ -1069,27 +1069,27 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                    <span>{t('product.baseColorLabel')}</span>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <label className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
+                    <span className="truncate">{t('product.baseColorLabel')}</span>
                     <input
                       type="color"
                       value={config.primaryHex}
                       onChange={(e) => setConfig({ ...config, primaryHex: e.target.value })}
-                      className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
+                      className="h-5 w-7 shrink-0 cursor-pointer border-0 bg-transparent p-0"
                     />
                   </label>
-                  <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                    <span>{t('product.motifColorLabel')}</span>
+                  <label className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
+                    <span className="truncate">{t('product.motifColorLabel')}</span>
                     <input
                       type="color"
                       value={config.secondaryHex}
                       onChange={(e) => setConfig({ ...config, secondaryHex: e.target.value })}
-                      className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
+                      className="h-5 w-7 shrink-0 cursor-pointer border-0 bg-transparent p-0"
                     />
                   </label>
-                  <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                    <span>{t('product.trimColorLabel')}</span>
+                  <label className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
+                    <span className="truncate">{t('product.trimColorLabel')}</span>
                     <input
                       type="color"
                       value={config.accentHex}

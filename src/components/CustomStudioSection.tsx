@@ -332,13 +332,13 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
               <span>{t('product.fineTuneFormMaterialPalette')}</span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              <div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div className="min-w-0">
                 <label className="block text-[11px] text-[#6C5E52]">{t('product.formLabel')}</label>
                 <select
                   value={config.shape}
                   onChange={(e) => setConfig({ ...config, shape: e.target.value as ThreeDShape })}
-                  className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
+                  className="mt-1 w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                 >
                   <option value="vase">{t('product.studioShapes.vase')}</option>
                   <option value="lamp">{t('product.studioShapes.lamp')}</option>
@@ -348,14 +348,14 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] text-[#6C5E52]">{t('product.materialLabel')}</label>
                 <select
                   value={config.materialType}
                   onChange={(e) =>
                     setConfig({ ...config, materialType: e.target.value as ThreeDMaterial })
                   }
-                  className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
+                  className="mt-1 w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                 >
                   <option value="ceramic">{t('product.studioMaterials.ceramic')}</option>
                   <option value="brass">{t('product.studioMaterials.brass')}</option>
@@ -365,14 +365,14 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] text-[#6C5E52]">{t('product.motifLabel')}</label>
                 <select
                   value={config.patternMotif}
                   onChange={(e) =>
                     setConfig({ ...config, patternMotif: e.target.value as ThreeDMotif })
                   }
-                  className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
+                  className="mt-1 w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                 >
                   <option value="floral">{t('product.studioMotifs.floral')}</option>
                   <option value="geometric">{t('product.studioMotifs.geometric')}</option>
@@ -382,18 +382,18 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                <span>{t('product.bodyColorLabel')}</span>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
+              <label className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
+                <span className="truncate">{t('product.bodyColorLabel')}</span>
                 <input
                   type="color"
                   value={config.primaryHex}
                   onChange={(e) => setConfig({ ...config, primaryHex: e.target.value })}
-                  className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
+                  className="h-5 w-7 shrink-0 cursor-pointer border-0 bg-transparent p-0"
                 />
               </label>
-              <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                <span>{t('product.motifLabel')}</span>
+              <label className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
+                <span className="truncate">{t('product.motifLabel')}</span>
                 <input
                   type="color"
                   value={config.secondaryHex}
@@ -401,13 +401,13 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
                 />
               </label>
-              <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                <span>{t('product.trimLabel')}</span>
+              <label className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
+                <span className="truncate">{t('product.trimLabel')}</span>
                 <input
                   type="color"
                   value={config.accentHex}
                   onChange={(e) => setConfig({ ...config, accentHex: e.target.value })}
-                  className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
+                  className="h-5 w-7 shrink-0 cursor-pointer border-0 bg-transparent p-0"
                 />
               </label>
             </div>
@@ -579,7 +579,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => setCheckoutMode('pay_now')}
-                    className={`flex-1 whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                    className={`min-w-0 flex-1 rounded-md px-3 py-2 text-center text-xs font-semibold transition-colors sm:whitespace-nowrap ${
                       checkoutMode === 'pay_now'
                         ? 'bg-white text-[#3E342B] shadow-sm'
                         : 'text-[#6C5E52]'
@@ -590,7 +590,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   <button
                     type="button"
                     onClick={() => setCheckoutMode('quote')}
-                    className={`flex-1 whitespace-nowrap rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                    className={`min-w-0 flex-1 rounded-md px-3 py-2 text-center text-xs font-semibold transition-colors sm:whitespace-nowrap ${
                       checkoutMode === 'quote'
                         ? 'bg-white text-[#3E342B] shadow-sm'
                         : 'text-[#6C5E52]'
@@ -634,7 +634,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                               key={method}
                               type="button"
                               onClick={() => setPaymentMethod(method)}
-                              className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                              className={`max-w-full rounded-lg border px-3 py-1.5 text-center text-xs font-medium sm:whitespace-nowrap ${
                                 paymentMethod === method
                                   ? 'border-[#8B5E3C] bg-[#8B5E3C] text-white'
                                   : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B]'

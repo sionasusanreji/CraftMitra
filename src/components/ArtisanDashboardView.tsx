@@ -594,7 +594,7 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label htmlFor="add-craft-stock" className="block text-xs font-medium text-[#6C5E52]">
                 {t('dashboard.stockLabel')}
@@ -832,7 +832,7 @@ export const ArtisanDashboardView: React.FC<ArtisanDashboardViewProps> = ({
                         onChange={(e) =>
                           setOrderNotes({ ...orderNotes, [order.id]: e.target.value })
                         }
-                        className="min-w-[200px] flex-1 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs"
+                        className="min-w-0 w-full flex-1 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs sm:min-w-[200px]"
                       />
                       <button
                         type="button"

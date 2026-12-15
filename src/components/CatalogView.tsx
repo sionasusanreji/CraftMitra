@@ -286,7 +286,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       {/* Filter Pills, Search & Sort Bar */}
       <div className="space-y-4 rounded-2xl border border-[#DFD3BF] bg-white p-5">
         <div className="flex flex-wrap items-center gap-4">
-          <div className="relative min-w-[240px] flex-1">
+          <div className="relative min-w-0 w-full flex-1 sm:min-w-[240px]">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6C5E52]" />
             <input
               type="text"
@@ -304,7 +304,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 }
               }}
               placeholder={t('catalog.searchPlaceholder')}
-              className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-16 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-20 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
             />
             <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
               {searchTerm && (
@@ -317,7 +317,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     updateVisibleCount(PAGE_SIZE);
                   }}
                   aria-label={t('catalog.clearSearchAria')}
-                  className="rounded p-1 text-[#8A7B6D] hover:bg-[#E9DDC8] hover:text-[#3E342B]"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#8A7B6D] hover:bg-[#E9DDC8] hover:text-[#3E342B]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -336,7 +336,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     ? t('search.voiceStopAria')
                     : t('search.voiceStartTitle', { locale: catalogVoiceSearch.speechLocale })
                 }
-                className={`rounded p-1 transition-colors ${
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded transition-colors ${
                   catalogVoiceSearch.isListening
                     ? 'bg-[#B83B2B]/15 text-[#B83B2B] animate-pulse'
                     : catalogVoiceSearch.isSupported
@@ -353,9 +353,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <ArrowUpDown className="h-4 w-4 text-[#6C5E52]" />
-            <label htmlFor="catalog-sort" className="text-xs font-semibold text-[#6C5E52]">
+          <div className="flex w-full min-w-0 max-w-full items-center gap-2 sm:w-auto">
+            <ArrowUpDown className="h-4 w-4 shrink-0 text-[#6C5E52]" />
+            <label htmlFor="catalog-sort" className="shrink-0 text-xs font-semibold text-[#6C5E52]">
               {t('catalog.sortByLabel')}
             </label>
             <select
@@ -365,7 +365,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 setSortBy(e.target.value as CatalogSortOption);
                 updateVisibleCount(PAGE_SIZE);
               }}
-              className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
+              className="min-w-0 flex-1 truncate rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none sm:max-w-[220px]"
             >
               <option value="featured">{t('catalog.sortFeatured')}</option>
               <option value="price-asc">{t('catalog.sortPriceAsc')}</option>

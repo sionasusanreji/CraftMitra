@@ -1373,24 +1373,24 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
         <button
           type="button"
           onClick={() => setHudOpen((v) => !v)}
-          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-[#DFD3BF] bg-[#F7F2E8]/95 px-3 py-1 text-xs font-medium text-[#3E342B] hover:bg-white focus-visible:outline-2 focus-visible:outline-[#8B5E3C]"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[#DFD3BF] bg-[#F7F2E8]/95 px-3 py-1 text-center text-xs font-medium text-[#3E342B] hover:bg-white focus-visible:outline-2 focus-visible:outline-[#8B5E3C] sm:whitespace-nowrap"
         >
-          {hudOpen ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          {hudOpen ? <EyeOff className="h-3.5 w-3.5 shrink-0" /> : <Eye className="h-3.5 w-3.5 shrink-0" />}
           <span>{hudOpen ? t('viewer.hideControls') : t('viewer.showControls')}</span>
         </button>
 
         {hudOpen && (
-          <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-[#DFD3BF] bg-[#F7F2E8]/95 px-2.5 py-2 shadow-sm">
+          <div className="flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-xl border border-[#DFD3BF] bg-[#F7F2E8]/95 px-2.5 py-2 shadow-sm">
             <button
               type="button"
               onClick={() => setAutoRotate((v) => !v)}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex max-w-full items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors sm:whitespace-nowrap ${
                 autoRotate
                   ? 'bg-[#8B5E3C] text-white'
                   : 'bg-[#E9DDC8] text-[#3E342B] hover:bg-[#DFD3BF]'
               }`}
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
               <span>{autoRotate ? t('viewer.autoSpin') : t('viewer.paused')}</span>
             </button>
 
@@ -1418,9 +1418,9 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
               <button
                 type="button"
                 onClick={cycleLightingPreset}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-[#E9DDC8] px-2.5 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-[#E9DDC8] px-2.5 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF] sm:whitespace-nowrap"
               >
-                <Sun className="h-3.5 w-3.5 text-[#8B5E3C]" />
+                <Sun className="h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
                 <span>{t(`viewer.lighting.${lightingPreset}`, { defaultValue: LIGHTING_PRESET_LABELS[lightingPreset] })}</span>
               </button>
             )}
@@ -1433,13 +1433,13 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
                   setLampGlow(next);
                   onLampGlowChange?.(next);
                 }}
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex max-w-full items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors sm:whitespace-nowrap ${
                   lampGlow
                     ? 'bg-[#B8860B] text-white'
                     : 'bg-[#E9DDC8] text-[#3E342B] hover:bg-[#DFD3BF]'
                 }`}
               >
-                <Lightbulb className="h-3.5 w-3.5" />
+                <Lightbulb className="h-3.5 w-3.5 shrink-0" />
                 <span>{lampGlow ? t('viewer.lampGlowOn') : t('viewer.lampGlowOff')}</span>
               </button>
             )}
@@ -1447,9 +1447,9 @@ export const Craft3DViewer: React.FC<Craft3DViewerProps> = ({
             <button
               type="button"
               onClick={() => sceneApiRef.current?.resetCamera()}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-[#E9DDC8] px-2.5 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF]"
+              className="inline-flex max-w-full items-center gap-1 rounded-md bg-[#E9DDC8] px-2.5 py-1.5 text-xs font-medium text-[#3E342B] transition-colors hover:bg-[#DFD3BF] sm:whitespace-nowrap"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
               <span>{t('viewer.reset')}</span>
             </button>
           </div>
