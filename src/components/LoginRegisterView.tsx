@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Lock, ShieldCheck, ShoppingBag, Sparkles, Store, UserCheck } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import type { Artisan, CraftCategory, UserRole, UserSession } from '../types/craftmitra';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { supabaseSignIn, supabaseSignUp, supabaseUpgradeToArtisan } from '../lib/supabaseAuth';
@@ -28,6 +29,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
   onRegisterArtisan,
   onBackToMarket,
 }) => {
+  const { t } = useTranslation();
   const isUpgradingBuyer = Boolean(upgradeAccount && !upgradeAccount.hasSellerAccess);
   const [role, setRole] = useState<UserRole>(isUpgradingBuyer ? 'artisan' : 'buyer');
   const [artisanAuthMode, setArtisanAuthMode] = useState<'register' | 'existing'>('register');
@@ -60,6 +62,11 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
       setArtisanAuthMode('register');
       setName(upgradeAccount.name);
       setEmailOrPhone(upgradeAccount.emailOrPhone);
+      setPassword('');
+    } else {
+      setName('');
+      setEmailOrPhone('');
+      setPassword('');
     }
   }, [upgradeAccount]);
 
@@ -70,7 +77,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
     // 1. Account Upgrade Flow (Logged-in buyer becoming an artisan)
     if (isUpgradingBuyer && upgradeAccount) {
       if (!city.trim() || !stateName.trim() || !bio.trim()) {
-        setError('Please complete your Workshop City, State, and Artisan Bio to upgrade.');
+        setError(t('auth.errors.completeCityStateBio'));
         return;
       }
 
@@ -110,12 +117,12 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
     if (isSupabaseConfigured) {
       if (role === 'buyer') {
         if (!name.trim() || !emailOrPhone.trim()) {
-          setError('Please enter your Full Name and Email Address.');
+          setError(t('auth.errors.enterNameEmail'));
           return;
         }
 
         if (!password.trim()) {
-          setError('Please enter a password for your account.');
+          setError(t('auth.errors.enterPassword'));
           return;
         }
 
@@ -146,7 +153,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
           }
 
           if (signUpRes.emailConfirmationRequired) {
-            setError('Account registered! Please check your email to confirm your account.');
+            setError(t('auth.errors.confirmEmailBuyer'));
             return;
           }
 
@@ -164,7 +171,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
         // Artisan Supabase flow
         if (artisanAuthMode === 'existing') {
           if (!emailOrPhone.trim() || !password.trim()) {
-            setError('Please enter your studio email and password to sign in.');
+            setError(t('auth.errors.enterStudioCredentials'));
             return;
           }
 
@@ -193,12 +200,12 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
         } else {
           // Register new workshop via Supabase
           if (!name.trim() || !emailOrPhone.trim() || !city.trim() || !stateName.trim() || !bio.trim()) {
-            setError('Please complete your Name, Email, Workshop City, State, and Artisan Bio.');
+            setError(t('auth.errors.completeRegistrationFields'));
             return;
           }
 
           if (!password.trim()) {
-            setError('Please enter a password for your artisan studio account.');
+            setError(t('auth.errors.enterPassword'));
             return;
           }
 
@@ -227,7 +234,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
             }
 
             if (emailConfirmationRequired) {
-              setError('Studio registered! Please check your email to verify your workshop account.');
+              setError(t('auth.errors.confirmEmailArtisan'));
               return;
             }
 
@@ -248,7 +255,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
     // 3. Local Prototype Fallback (when Supabase is unconfigured)
     if (role === 'buyer') {
       if (!name.trim() || !emailOrPhone.trim()) {
-        setError('Please enter your Name and Email or Phone number to continue.');
+        setError(t('auth.errors.enterNameEmail'));
         return;
       }
       onLoginSuccess({
@@ -282,9 +289,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
     }
 
     if (!name.trim() || !emailOrPhone.trim() || !city.trim() || !stateName.trim() || !bio.trim()) {
-      setError(
-        'Please complete your Name, Email/Phone, Workshop City, State, and Artisan Bio.',
-      );
+      setError(t('auth.errors.completeRegistrationFields'));
       return;
     }
 
@@ -340,10 +345,10 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
           className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-white px-4 py-2 text-xs font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>Back to Marketplace</span>
+          <span>{t('common.backToMarketplace')}</span>
         </button>
         <span className="text-xs font-medium text-[#5E5C3E]">
-          Unified CraftMitra Account
+          {t('auth.unifiedAccount')}
         </span>
       </div>
 
@@ -352,32 +357,32 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
         <div className="flex flex-col justify-between bg-[#E9DDC8] p-8 lg:col-span-5">
           <div>
             <p className="text-xs font-semibold text-[#5E5C3E]">
-              {isUpgradingBuyer ? 'Unlock Seller Permissions' : 'Unified Buyer & Artisan Access'}
+              {isUpgradingBuyer ? t('auth.unlockSellerHeading') : t('auth.unifiedAccessHeading')}
             </p>
             <h1 className="mt-2 font-display text-3xl font-semibold leading-tight text-[#3E342B]">
               {isUpgradingBuyer
-                ? 'Become an Artisan on your existing account.'
+                ? t('auth.becomeArtisanTitle')
                 : role === 'buyer'
-                  ? 'Shop directly from verified Indian ateliers.'
-                  : 'Sell your crafts and buy from fellow ateliers.'}
+                  ? t('auth.shopDirectTitle')
+                  : t('auth.sellBuyTitle')}
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-[#6C5E52]">
               {isUpgradingBuyer
-                ? 'Keep your Buyer history, cart, and order tracking while unlocking your private Seller Studio.'
+                ? t('auth.becomeArtisanDesc')
                 : role === 'buyer'
-                  ? 'Every CraftMitra account includes Buyer access by default. You can unlock Artisan Seller permissions anytime from your profile menu.'
-                  : 'Artisan accounts automatically include full Buyer access—switch seamlessly between Shopping and your Seller Studio without signing out.'}
+                  ? t('auth.shopDirectDesc')
+                  : t('auth.sellBuyDesc')}
             </p>
           </div>
 
           <div className="mt-8 space-y-3 border-t border-[#DFD3BF] pt-6 text-xs text-[#3E342B]">
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#5E5C3E]" />
-              <span>Every registered user receives Buyer access by default</span>
+              <span>{t('auth.benefitBuyer')}</span>
             </div>
             <div className="flex items-start gap-2.5">
               <UserCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5E3C]" />
-              <span>Artisans get a contextual Switch to Buying / Seller Studio control</span>
+              <span>{t('auth.benefitArtisan')}</span>
             </div>
           </div>
         </div>
@@ -388,8 +393,10 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
             <div className="flex items-center gap-2.5 rounded-xl border border-[#A3A17A]/40 bg-[#F7F2E8] px-4 py-3 text-xs text-[#3E342B]">
               <Sparkles className="h-4 w-4 shrink-0 text-[#5E5C3E]" />
               <span>
-                Upgrading <strong className="font-semibold">{upgradeAccount?.name}</strong> (
-                {upgradeAccount?.emailOrPhone}) with Seller permissions.
+                {t('auth.upgradingBanner', {
+                  name: upgradeAccount?.name ?? '',
+                  contact: upgradeAccount?.emailOrPhone ?? '',
+                })}
               </span>
             </div>
           ) : (
@@ -407,7 +414,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                 }`}
               >
                 <ShoppingBag className="h-3.5 w-3.5" />
-                <span>I am a Buyer</span>
+                <span>{t('auth.iAmBuyer')}</span>
               </button>
               <button
                 type="button"
@@ -422,7 +429,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                 }`}
               >
                 <Store className="h-3.5 w-3.5" />
-                <span>I am an Artisan / Seller</span>
+                <span>{t('auth.iAmArtisanSeller')}</span>
               </button>
             </div>
           )}
@@ -439,7 +446,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       : 'bg-[#F7F2E8] text-[#6C5E52] hover:text-[#3E342B]'
                   }`}
                 >
-                  Register New Workshop
+                  {t('auth.registerNewWorkshop')}
                 </button>
                 <button
                   type="button"
@@ -450,7 +457,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       : 'bg-[#F7F2E8] text-[#6C5E52] hover:text-[#3E342B]'
                   }`}
                 >
-                  {isUpgradingBuyer ? 'Link Existing Studio' : 'Sign In to Existing Studio'}
+                  {isUpgradingBuyer ? t('auth.linkExistingStudio') : t('auth.signInExistingStudio')}
                 </button>
               </div>
             )}
@@ -462,7 +469,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                     htmlFor="existing-artisan-select"
                     className="block text-xs font-semibold text-[#3E342B]"
                   >
-                    Select Registered Workshop / Gallery
+                    {t('auth.selectRegisteredWorkshop')}
                   </label>
                   <select
                     id="existing-artisan-select"
@@ -483,7 +490,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       htmlFor="login-artisan-contact"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Studio Email *
+                      {t('auth.studioEmailRequired')}
                     </label>
                     <input
                       id="login-artisan-contact"
@@ -499,14 +506,14 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       htmlFor="login-artisan-password"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Password {isSupabaseConfigured ? '*' : '(Optional in demo)'}
+                      {t('auth.passwordRequired').replace(' *', '')} {isSupabaseConfigured ? '*' : t('auth.optionalDemo')}
                     </label>
                     <input
                       id="login-artisan-password"
                       type="password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter studio password"
+                      placeholder={t('auth.studioPasswordPlaceholder')}
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                     />
                   </div>
@@ -520,7 +527,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       htmlFor="auth-name"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Full Name *
+                      {t('auth.fullNameRequired')}
                     </label>
                     <input
                       id="auth-name"
@@ -528,7 +535,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder={role === 'buyer' ? 'E.g. Ananya Deshmukh' : 'E.g. Kavita Kumhari'}
+                      placeholder={role === 'buyer' ? t('auth.buyerNamePlaceholder') : t('auth.artisanNamePlaceholder')}
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                     />
                   </div>
@@ -537,7 +544,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       htmlFor="auth-contact"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Email Address *
+                      {t('auth.emailRequired')}
                     </label>
                     <input
                       id="auth-contact"
@@ -545,7 +552,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       required
                       value={emailOrPhone}
                       onChange={(e) => setEmailOrPhone(e.target.value)}
-                      placeholder="name@example.in"
+                      placeholder={t('auth.emailPlaceholder')}
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                     />
                   </div>
@@ -556,7 +563,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                     htmlFor="auth-password"
                     className="block text-xs font-semibold text-[#3E342B]"
                   >
-                    Password {isSupabaseConfigured ? '*' : '(Optional in sandbox mode)'}
+                    {t('auth.passwordRequired').replace(' *', '')} {isSupabaseConfigured ? '*' : t('auth.optionalSandbox')}
                   </label>
                   <div className="relative mt-1">
                     <Lock className="absolute left-3 top-3 h-4 w-4 text-[#8C7A6B]" />
@@ -566,7 +573,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                       required={isSupabaseConfigured}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter account password (min 6 characters)"
+                      placeholder={t('auth.passwordMinPlaceholder')}
                       className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-3 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                     />
                   </div>
@@ -580,7 +587,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                           htmlFor="auth-specialty"
                           className="block text-xs font-semibold text-[#3E342B]"
                         >
-                          Craft Specialty *
+                          {t('auth.craftSpecialtyRequired')}
                         </label>
                         <select
                           id="auth-specialty"
@@ -590,7 +597,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                         >
                           {CRAFT_SPECIALTIES.map((spec) => (
                             <option key={spec} value={spec}>
-                              {spec}
+                              {t(`common.categories.${spec}`, { defaultValue: spec })}
                             </option>
                           ))}
                         </select>
@@ -600,14 +607,14 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                           htmlFor="auth-workshop-name"
                           className="block text-xs font-semibold text-[#3E342B]"
                         >
-                          Workshop / Studio Name
+                          {t('auth.workshopStudioName')}
                         </label>
                         <input
                           id="auth-workshop-name"
                           type="text"
                           value={workshopName}
                           onChange={(e) => setWorkshopName(e.target.value)}
-                          placeholder="E.g. Terracotta Heritage Karkhana"
+                          placeholder={t('auth.studioNamePlaceholder')}
                           className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                         />
                       </div>
@@ -619,7 +626,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                           htmlFor="auth-city"
                           className="block text-xs font-semibold text-[#3E342B]"
                         >
-                          Workshop City *
+                          {t('auth.workshopCityRequired')}
                         </label>
                         <input
                           id="auth-city"
@@ -627,7 +634,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                           required
                           value={city}
                           onChange={(e) => setCity(e.target.value)}
-                          placeholder="E.g. Jaipur"
+                          placeholder="Jaipur"
                           className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                         />
                       </div>
@@ -636,7 +643,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                           htmlFor="auth-state"
                           className="block text-xs font-semibold text-[#3E342B]"
                         >
-                          State *
+                          {t('auth.stateRequired')}
                         </label>
                         <input
                           id="auth-state"
@@ -644,7 +651,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                           required
                           value={stateName}
                           onChange={(e) => setStateName(e.target.value)}
-                          placeholder="E.g. Rajasthan"
+                          placeholder="Rajasthan"
                           className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                         />
                       </div>
@@ -653,14 +660,14 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                           htmlFor="auth-tradition"
                           className="block text-xs font-semibold text-[#3E342B]"
                         >
-                          Tradition Title
+                          {t('auth.traditionTitle')}
                         </label>
                         <input
                           id="auth-tradition"
                           type="text"
                           value={craftTradition}
                           onChange={(e) => setCraftTradition(e.target.value)}
-                          placeholder="E.g. Molela Terracotta"
+                          placeholder="Molela Terracotta"
                           className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2.5 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                         />
                       </div>
@@ -671,7 +678,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                         htmlFor="auth-bio"
                         className="block text-xs font-semibold text-[#3E342B]"
                       >
-                        Artisan Bio & Craft Journey *
+                        {t('auth.artisanBioRequired')}
                       </label>
                       <textarea
                         id="auth-bio"
@@ -679,7 +686,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                         required
                         value={bio}
                         onChange={(e) => setBio(e.target.value)}
-                        placeholder="Share your family craft heritage, materials, and techniques..."
+                        placeholder={t('auth.artisanBioPlaceholder')}
                         className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                       />
                     </div>
@@ -691,7 +698,7 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
                         onChange={(e) => setUpcyclesWaste(e.target.checked)}
                         className="accent-[#8B5E3C]"
                       />
-                      <span>Our workshop creates Trash-into-Art upcycled pieces</span>
+                      <span>{t('auth.upcyclingCheckbox')}</span>
                     </label>
                   </div>
                 )}
@@ -710,14 +717,14 @@ export const LoginRegisterView: React.FC<LoginRegisterViewProps> = ({
               className="w-full rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F] disabled:opacity-60"
             >
               {submitting
-                ? 'Unlocking Studio...'
+                ? t('auth.unlockingStudio')
                 : role === 'buyer'
-                  ? 'Continue to Buyer Marketplace →'
+                  ? t('auth.continueBuyerMarket')
                   : isUpgradingBuyer
-                    ? 'Unlock Seller Studio Permissions →'
+                    ? t('auth.unlockSellerPermissionsBtn')
                     : artisanAuthMode === 'existing'
-                      ? 'Enter Seller Studio →'
-                      : 'Register Studio & Open Seller Dashboard →'}
+                      ? t('auth.enterSellerStudio')
+                      : t('auth.registerAndOpenDashboard')}
             </button>
           </form>
         </div>

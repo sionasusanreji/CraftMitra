@@ -1,4 +1,6 @@
+import type { TFunction } from 'i18next';
 import { computeDesignConfigKey } from './designConfigKey';
+import { normalizeMultilingualCraftQuery } from './multilingualQueryNormalizer';
 import type {
   Artisan,
   CraftCategory,
@@ -12,6 +14,7 @@ import type {
 
 export interface ParsedCraftQuery {
   rawQuery: string;
+  normalizedQuery?: string;
   maxPrice: number | null;
   minPrice: number | null;
   requiresCustomizable: boolean;
@@ -310,7 +313,8 @@ export function parseNaturalCraftQuery(
   artisans: Artisan[],
 ): ParsedCraftQuery {
   const trimmed = rawQuery.trim();
-  let working = trimmed.toLowerCase();
+  const normalizedQuery = normalizeMultilingualCraftQuery(trimmed);
+  let working = normalizedQuery.toLowerCase();
 
   let maxPrice: number | null = null;
   let minPrice: number | null = null;
@@ -376,7 +380,7 @@ export function parseNaturalCraftQuery(
   );
 
   // 4. Detect gift intent before stripping filler words
-  const wantsGift = /\b(gifts?|presents?|hamper|souvenir)\b/i.test(trimmed);
+  const wantsGift = /\b(gifts?|presents?|hamper|souvenir)\b/i.test(normalizedQuery);
 
   // 5. Detect attributes & concept groups on the remaining query
   const lowerClean = working.replace(/[₹,?!.;:()]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -395,10 +399,10 @@ export function parseNaturalCraftQuery(
   }
 
   const requiresCustomizable = /\b(customizable|customisable|custom|bespoke|personalized|personalize|monogram)\b/i.test(
-    trimmed,
+    normalizedQuery,
   );
   const requiresUpcycled = /\b(trash\s+into\s+art|trash-to-art|upcycled|upcycle|reclaimed|recycled|recycle|salvaged|waste|circular|zero-waste|zero\s+waste)\b/i.test(
-    trimmed,
+    normalizedQuery,
   );
 
   const detectedCategories: CraftCategory[] = [];
@@ -470,6 +474,7 @@ export function parseNaturalCraftQuery(
 
   return {
     rawQuery: trimmed,
+    normalizedQuery,
     maxPrice,
     minPrice,
     requiresCustomizable,
@@ -621,7 +626,7 @@ export function evaluateNaturalCraftSearch(
   const indexed = products.map((p) => buildProductSearchIndex(p, artisans));
 
   // Identify active concept groups from query
-  const lowerQuery = parsed.rawQuery.toLowerCase();
+  const lowerQuery = (parsed.normalizedQuery || parsed.rawQuery).toLowerCase();
   const activeConcepts = CONCEPT_GROUPS.filter((group) =>
     group.triggers.some((trig) =>
       trig.includes(' ')
@@ -919,7 +924,7 @@ export function evaluateNaturalCraftSearch(
 
 export function buildStudioDesignFromSearchQuery(rawQuery: string): SavedCustomDesign {
   const q = rawQuery.trim();
-  const lower = q.toLowerCase();
+  const lower = normalizeMultilingualCraftQuery(q).toLowerCase();
 
   let craftType: StudioCraftId = 'vase';
   let craftLabel = 'Pot / Vase';
@@ -1069,4 +1074,50 @@ export function buildStudioDesignFromSearchQuery(rawQuery: string): SavedCustomD
     lampGlowEnabled: craftType === 'lamp',
     savedAt: new Date().toISOString(),
   };
+}
+
+export function localizeSearchCriteriaLabel(label: string, t: TFunction): string {
+  if (label.startsWith('Under ')) {
+    return t('home.underPrice', { price: label.slice('Under '.length) });
+  }
+  if (label.startsWith('Over ')) {
+    return t('home.overPrice', { price: label.slice('Over '.length) });
+  }
+  if (label === 'Paintings & Drawings') {
+    return t('common.categories.Paintings');
+  }
+  return t(`home.conceptLabels.${label}`, {
+    defaultValue: t(`common.categories.${label}`, { defaultValue: label }),
+  });
+}
+
+export function localizeSearchMatchTag(tag: string, t: TFunction): string {
+  if (tag.startsWith('Matches: ')) {
+    const items = tag
+      .slice('Matches: '.length)
+      .split(' • ')
+      .map((item) => localizeSearchCriteriaLabel(item, t))
+      .join(' • ');
+    return t('home.matchesTag', { items });
+  }
+  if (tag.startsWith('Related: ')) {
+    const items = tag
+      .slice('Related: '.length)
+      .split(' • ')
+      .map((item) => localizeSearchCriteriaLabel(item, t))
+      .join(' • ');
+    return t('home.relatedTag', { items });
+  }
+  if (tag.startsWith('Closest Price: ')) {
+    return t('home.closestPriceTag', {
+      price: tag.slice('Closest Price: '.length),
+    });
+  }
+  if (tag.startsWith('Suggested: ')) {
+    const cat = tag.slice('Suggested: '.length);
+    return t('home.suggestedTag', {
+      category: localizeSearchCriteriaLabel(cat, t),
+    });
+  }
+  return tag;
 }

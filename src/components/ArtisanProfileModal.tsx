@@ -1,5 +1,6 @@
 import React from 'react';
 import { Award, Clock, MapPin, Recycle, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { CraftArtwork } from './CraftArtwork';
 import type { Artisan, Product } from '../types/craftmitra';
 
@@ -16,6 +17,7 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
   onClose,
   onSelectProduct,
 }) => {
+  const { t } = useTranslation();
   const artisanProducts = products.filter((p) => p.artisanId === artisan.id);
 
   return (
@@ -28,12 +30,12 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
       <div className="relative max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-[#DFD3BF] bg-[#F7F2E8] shadow-xl">
         <div className="sticky top-0 z-20 flex items-center justify-between border-b border-[#DFD3BF] bg-[#F7F2E8] px-6 py-4">
           <p className="text-xs text-[#6C5E52]">
-            {artisan.galleryType} · {artisan.city}, {artisan.state}
+            {t(`common.galleryTypes.${artisan.galleryType}`, { defaultValue: artisan.galleryType })} · {artisan.city}, {artisan.state}
           </p>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close artisan profile"
+            aria-label={t('directory.closeProfileAria')}
             className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-white text-[#3E342B] hover:bg-[#E9DDC8]"
           >
             <X className="h-4 w-4" />
@@ -66,23 +68,23 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
                 <div className="flex items-start gap-2">
                   <Award className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5E3C]" />
                   <div>
-                    <p className="text-[#6C5E52]">Experience</p>
+                    <p className="text-[#6C5E52]">{t('directory.experienceLabel')}</p>
                     <p className="font-mono font-medium tabular-nums text-[#3E342B]">
-                      {artisan.yearsExperience} years
+                      {t('directory.yearsCount', { count: artisan.yearsExperience })}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
                   <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5E3C]" />
                   <div>
-                    <p className="text-[#6C5E52]">Studio Visits</p>
+                    <p className="text-[#6C5E52]">{t('directory.studioVisitsLabel')}</p>
                     <p className="font-medium text-[#3E342B]">{artisan.visitingHours}</p>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
                   <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5E3C]" />
                   <div>
-                    <p className="text-[#6C5E52]">Cluster Origin</p>
+                    <p className="text-[#6C5E52]">{t('directory.clusterOriginLabel')}</p>
                     <p className="font-medium text-[#3E342B]">
                       {artisan.city}, {artisan.state}
                     </p>
@@ -92,8 +94,8 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
                   <div className="flex items-start gap-2">
                     <Recycle className="mt-0.5 h-4 w-4 shrink-0 text-[#5E5C3E]" />
                     <div>
-                      <p className="text-[#6C5E52]">Circular Studio</p>
-                      <p className="font-medium text-[#3E342B]">Trash-into-Art Certified</p>
+                      <p className="text-[#6C5E52]">{t('directory.circularStudioLabel')}</p>
+                      <p className="font-medium text-[#3E342B]">{t('directory.trashCertifiedLabel')}</p>
                     </div>
                   </div>
                 )}
@@ -103,7 +105,7 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
 
           <div className="mt-8">
             <h3 className="font-display text-lg font-semibold text-[#3E342B]">
-              Handcrafted Works by {artisan.name} ({artisanProducts.length})
+              {t('directory.worksByArtisan', { name: artisan.name, count: artisanProducts.length })}
             </h3>
             <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3">
               {artisanProducts.map((product) => (
@@ -122,7 +124,11 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
                     imageDataUrl={product.imageDataUrl}
                   />
                   <div className="p-4">
-                    <p className="text-xs text-[#6C5E52]">{product.category}</p>
+                    <p className="text-xs text-[#6C5E52]">
+                      {product.category === 'Paintings & Drawings'
+                        ? t('common.categories.Paintings')
+                        : t(`common.categories.${product.category}`, { defaultValue: product.category })}
+                    </p>
                     <p className="mt-0.5 font-display text-base font-semibold text-[#3E342B] group-hover:text-[#8B5E3C]">
                       {product.title}
                     </p>

@@ -8,6 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { CraftArtwork } from './CraftArtwork';
 import type { Artisan, Product, SavedCustomDesign } from '../types/craftmitra';
 
@@ -42,6 +43,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
   onLoadDesignInStudio,
   onOpenStudio,
 }) => {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<'wishlist' | 'designs'>(initialTab);
 
   useEffect(() => {
@@ -59,23 +61,23 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
       className="fixed inset-0 z-50 flex justify-end bg-black/45"
       role="dialog"
       aria-modal="true"
-      aria-label="Saved and Wishlist"
+      aria-label={t('saved.drawerAria')}
     >
       <div className="flex h-full w-full max-w-lg flex-col border-l border-[#DFD3BF] bg-[#F7F2E8] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#DFD3BF] bg-white px-6 py-4">
           <div>
             <h2 className="font-display text-xl font-semibold text-[#3E342B]">
-              Saved & Wishlist ({totalCount})
+              {t('saved.headingCount', { count: totalCount })}
             </h2>
             <p className="text-xs text-[#6C5E52]">
-              Your curated handcrafted wishlist and 3D custom studio concepts
+              {t('saved.subheading')}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close saved and wishlist drawer"
+            aria-label={t('saved.closeAria')}
             className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]"
           >
             <X className="h-4 w-4" />
@@ -95,7 +97,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
               }`}
             >
               <Heart className="h-3.5 w-3.5 text-[#B83B2B]" />
-              <span>Wishlisted Crafts ({wishlistProducts.length})</span>
+              <span>{t('saved.wishlistTab', { count: wishlistProducts.length })}</span>
             </button>
             <button
               type="button"
@@ -107,7 +109,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
               }`}
             >
               <Bookmark className="h-3.5 w-3.5 text-[#8B5E3C]" />
-              <span>Saved 3D Designs ({designs.length})</span>
+              <span>{t('saved.designsTab', { count: designs.length })}</span>
             </button>
           </div>
         </div>
@@ -121,10 +123,10 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                   <Heart className="h-5 w-5 text-[#B83B2B]" />
                 </div>
                 <p className="mt-3 font-display text-lg font-semibold text-[#3E342B]">
-                  No wishlisted crafts yet
+                  {t('saved.emptyWishlistTitle')}
                 </p>
                 <p className="mt-1 max-w-xs text-sm text-[#6C5E52]">
-                  Tap the heart icon on any handcrafted piece in Explore Crafts to save it here for later.
+                  {t('saved.emptyWishlistBody')}
                 </p>
               </div>
             ) : (
@@ -168,14 +170,14 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                               {product.title}
                             </button>
                             <p className="mt-0.5 text-xs text-[#6C5E52]">
-                              {maker?.name ?? 'Master Artisan'} · {maker?.city ?? 'India'}
+                              {maker?.name ?? t('common.masterArtisan')} · {maker?.city ?? t('common.india')}
                             </p>
                           </div>
                           <button
                             type="button"
                             onClick={() => onRemoveWishlistItem(product.id)}
-                            aria-label={`Remove ${product.title} from wishlist`}
-                            title="Remove from wishlist"
+                            aria-label={t('common.removeProductFromWishlistAria', { title: product.title })}
+                            title={t('common.removeFromWishlist')}
                             className="rounded p-1 text-[#6C5E52] hover:bg-[#F7F2E8] hover:text-red-700"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -189,7 +191,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                             </span>
                             {isOwnListing && (
                               <span className="rounded-full border border-[#8B5E3C]/30 bg-[#F7F2E8] px-2 py-0.5 text-[10px] font-semibold text-[#8B5E3C]">
-                                Your Listing
+                                {t('common.yourListing')}
                               </span>
                             )}
                           </div>
@@ -204,7 +206,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                             }`}
                           >
                             <ShoppingBag className="h-3.5 w-3.5" />
-                            <span>Move to Cart</span>
+                            <span>{t('saved.moveToCart')}</span>
                           </button>
                         </div>
                       </div>
@@ -219,10 +221,10 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                 <Bookmark className="h-5 w-5 text-[#8B5E3C]" />
               </div>
               <p className="mt-3 font-display text-lg font-semibold text-[#3E342B]">
-                No saved 3D designs yet
+                {t('saved.emptyDesignsTitle')}
               </p>
               <p className="mt-1 max-w-xs text-sm text-[#6C5E52]">
-                Customize a craft in the 3D AI Custom Studio and click Save Design to restore it anytime.
+                {t('saved.emptyDesignsBody')}
               </p>
               <button
                 type="button"
@@ -233,7 +235,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                 className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#8B5E3C] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#744C2F]"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>Open 3D AI Custom Studio</span>
+                <span>{t('saved.openStudioBtn')}</span>
               </button>
             </div>
           ) : (
@@ -258,8 +260,8 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-[11px] font-semibold text-[#5E5C3E]">
-                          {design.craftLabel} · {design.size} · {design.customDimensions}
-                          {formattedDate ? ` · Saved ${formattedDate}` : ''}
+                          {design.craftLabel} · {t(`common.sizeTiers.${design.size}`, { defaultValue: design.size })} · {design.customDimensions}
+                          {formattedDate ? t('saved.savedOn', { date: formattedDate }) : ''}
                         </p>
                         <h3 className="mt-0.5 font-display text-base font-semibold text-[#3E342B]">
                           {design.title}
@@ -268,8 +270,8 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                       <button
                         type="button"
                         onClick={() => onRemoveDesign(design.id)}
-                        aria-label={`Delete ${design.title}`}
-                        title="Delete saved design"
+                        aria-label={t('saved.deleteDesignAria', { title: design.title })}
+                        title={t('saved.deleteDesignTitle')}
                         className="rounded p-1 text-[#6C5E52] hover:bg-[#F7F2E8] hover:text-red-700"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -281,17 +283,17 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                         <span
                           className="inline-block h-3 w-3 rounded-full border border-[#DFD3BF]"
                           style={{ backgroundColor: design.primaryColor }}
-                          title="Base color"
+                          title={t('saved.baseColorTitle')}
                         />
                         <span
                           className="inline-block h-3 w-3 rounded-full border border-[#DFD3BF]"
                           style={{ backgroundColor: design.accentColor }}
-                          title="Accent color"
+                          title={t('saved.accentColorTitle')}
                         />
                         <span>{design.finishLabel}</span>
                       </span>
                       <span className="rounded-md border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-0.5 text-[11px] font-medium text-[#3E342B]">
-                        {design.motifLabel} Motif
+                        {t('saved.motifTag', { motif: design.motifLabel })}
                       </span>
                     </div>
 
@@ -301,7 +303,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
 
                     <div className="flex items-center justify-between gap-2 border-t border-[#E9DDC8] pt-2.5">
                       <span className="font-mono text-sm font-semibold tabular-nums text-[#3E342B]">
-                        Est. ₹{design.estimatedPriceINR.toLocaleString('en-IN')}
+                        {t('saved.estimatedPrice', { price: design.estimatedPriceINR.toLocaleString('en-IN') })}
                       </span>
                       <button
                         type="button"
@@ -312,7 +314,7 @@ export const SavedDesignsDrawer: React.FC<SavedDesignsDrawerProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#8B5E3C] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
                       >
                         <Box className="h-3.5 w-3.5" />
-                        <span>Load in 3D Studio</span>
+                        <span>{t('saved.loadInStudio')}</span>
                       </button>
                     </div>
                   </div>

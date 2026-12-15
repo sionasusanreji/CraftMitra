@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Compass, Loader2, MapPin, Navigation } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { INDIAN_CITY_COORDS } from '../data/seedData';
 import { formatDistanceKm, getDistanceKm, type UserLocation } from '../utils/geolocation';
 import { LocalMapCanvas, type LocalMapPin } from './LocalMapCanvas';
@@ -24,6 +25,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
   onRequestGps,
   onSelectArtisan,
 }) => {
+  const { t } = useTranslation();
   const [radiusFilter, setRadiusFilter] = useState<'all' | '800' | '300'>('all');
   const [focusedArtisanId, setFocusedArtisanId] = useState<string>(artisans[0]?.id ?? '');
 
@@ -76,11 +78,11 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
       lat: userLocation.lat,
       lng: userLocation.lng,
       label: userLocation.isGpsActive
-        ? `Live GPS (${userLocation.lat.toFixed(2)}, ${userLocation.lng.toFixed(2)})`
+        ? `${t('directory.liveGpsShort')} (${userLocation.lat.toFixed(2)}, ${userLocation.lng.toFixed(2)})`
         : INDIAN_CITY_COORDS[userLocation.city]?.label ?? userLocation.city,
       isGpsActive: userLocation.isGpsActive,
     }),
-    [userLocation],
+    [userLocation, t],
   );
 
   const radiusKm =
@@ -94,16 +96,16 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFE7D8] pb-4">
           <div>
             <p className="text-xs font-medium text-[#6C5E52]">
-              Active Origin · {originForMap.label}
+              {t('directory.mapActiveOrigin', { label: originForMap.label })}
             </p>
             <h3 className="font-display text-xl font-semibold text-[#3E342B]">
-              Interactive Craft Cluster Map
+              {t('directory.mapTitle')}
             </h3>
           </div>
           {userLocation.isGpsActive && (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2A6F68]/12 px-3 py-1 text-xs font-semibold text-[#2A6F68]">
               <Navigation className="h-3 w-3" />
-              <span>GPS Active</span>
+              <span>{t('directory.gpsActive')}</span>
             </span>
           )}
         </div>
@@ -132,7 +134,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
               onClick={() => onSelectArtisan(focusedArtisan)}
               className="whitespace-nowrap font-semibold text-[#8B5E3C] hover:underline"
             >
-              Open Storefront →
+              {t('directory.openStorefrontArrow')}
             </button>
           </div>
         )}
@@ -145,7 +147,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <Compass className="h-4 w-4 text-[#A3A17A]" />
               <label htmlFor="city-selector" className="text-xs font-semibold text-[#6C5E52]">
-                City
+                {t('directory.citySelectorLabel')}
               </label>
               <select
                 id="city-selector"
@@ -154,7 +156,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                 className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1.5 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none sm:text-sm"
               >
                 {userLocation.isGpsActive && (
-                  <option value="Live">Live GPS Coordinates</option>
+                  <option value="Live">{t('directory.liveGpsCoords')}</option>
                 )}
                 {Object.keys(INDIAN_CITY_COORDS).map((city) => (
                   <option key={city} value={city}>
@@ -176,12 +178,12 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                 {isRequestingGps ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Locating...</span>
+                    <span>{t('directory.locating')}</span>
                   </>
                 ) : (
                   <>
                     <Navigation className="h-3.5 w-3.5" />
-                    <span>Use My GPS Location</span>
+                    <span>{t('directory.useMyGps')}</span>
                   </>
                 )}
               </button>
@@ -194,9 +196,9 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
 
           <div className="flex items-center gap-1 self-start rounded-lg bg-[#E9DDC8] p-1">
             {[
-              { id: 'all', label: 'All India' },
-              { id: '800', label: '< 800 km' },
-              { id: '300', label: '< 300 km' },
+              { id: 'all', label: t('directory.radiusAll') },
+              { id: '800', label: t('directory.radius800') },
+              { id: '300', label: t('directory.radius300') },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -219,14 +221,17 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
           {rankedArtisans.length === 0 ? (
             <div className="rounded-xl border border-[#DFD3BF] bg-[#F7F2E8] p-8 text-center">
               <p className="text-sm font-medium text-[#3E342B]">
-                No workshops within {radiusFilter} km of {originForMap.label}.
+                {t('directory.noWorkshopsRadius', {
+                  radius: radiusFilter,
+                  origin: originForMap.label,
+                })}
               </p>
               <button
                 type="button"
                 onClick={() => setRadiusFilter('all')}
                 className="mt-3 text-xs font-semibold text-[#8B5E3C] underline"
               >
-                Show all Indian craft clusters
+                {t('directory.showAllClusters')}
               </button>
             </div>
           ) : (
@@ -245,7 +250,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                   <div className="flex items-start justify-between gap-4">
                     <div>
                       <p className="text-xs text-[#6C5E52]">
-                        {artisan.galleryType} · {artisan.city}, {artisan.state}
+                        {t(`common.galleryTypes.${artisan.galleryType}`, { defaultValue: artisan.galleryType })} · {artisan.city}, {artisan.state}
                       </p>
                       <h4 className="mt-0.5 font-display text-base font-semibold text-[#3E342B]">
                         {artisan.workshopName}
@@ -257,7 +262,9 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                     <div className="shrink-0 text-right">
                       <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-[#8B5E3C]">
                         <MapPin className="h-3.5 w-3.5" />
-                        {formatDistanceKm(distanceKm)}
+                        {formatDistanceKm(distanceKm, (distance) =>
+                          t('directory.kmAway', { distance }),
+                        )}
                       </span>
                     </div>
                   </div>
@@ -270,7 +277,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                           key={tag}
                           className="rounded border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]"
                         >
-                          {tag}
+                          {t(`common.categories.${tag}`, { defaultValue: tag })}
                         </span>
                       ))}
                     </div>
@@ -282,7 +289,7 @@ export const LocalCraftMap: React.FC<LocalCraftMapProps> = ({
                       }}
                       className="whitespace-nowrap text-xs font-semibold text-[#8B5E3C] hover:underline"
                     >
-                      View Storefront →
+                      {t('common.viewStorefront')} →
                     </button>
                   </div>
                 </div>

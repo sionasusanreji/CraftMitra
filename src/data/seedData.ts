@@ -17,7 +17,7 @@ export const SEED_ARTISANS: Artisan[] = [
     specialties: ['Pottery', 'Gifts'],
     portraitKey: 'artisan-potter',
     upcyclesWaste: false,
-    verifiedDirect: true,
+    verifiedDirect: false,
   },
   {
     id: 'art-bastar-dhokra',
@@ -35,7 +35,7 @@ export const SEED_ARTISANS: Artisan[] = [
     specialties: ['Wood & Brass', 'Trash into Art'],
     portraitKey: 'artisan-metalsmith',
     upcyclesWaste: true,
-    verifiedDirect: true,
+    verifiedDirect: false,
   },
   {
     id: 'art-kutch-ajrakh',
@@ -53,7 +53,7 @@ export const SEED_ARTISANS: Artisan[] = [
     specialties: ['Textiles', 'Gifts'],
     portraitKey: 'artisan-weaver',
     upcyclesWaste: false,
-    verifiedDirect: true,
+    verifiedDirect: false,
   },
   {
     id: 'art-channapatna-wood',
@@ -71,7 +71,7 @@ export const SEED_ARTISANS: Artisan[] = [
     specialties: ['Wood & Brass', 'Gifts'],
     portraitKey: 'artisan-woodcarver',
     upcyclesWaste: false,
-    verifiedDirect: true,
+    verifiedDirect: false,
   },
   {
     id: 'art-puri-pattachitra',
@@ -89,7 +89,7 @@ export const SEED_ARTISANS: Artisan[] = [
     specialties: ['Paintings & Drawings', 'Gifts'],
     portraitKey: 'artisan-painter',
     upcyclesWaste: false,
-    verifiedDirect: true,
+    verifiedDirect: false,
   },
   {
     id: 'art-kochi-upcycle',
@@ -107,7 +107,7 @@ export const SEED_ARTISANS: Artisan[] = [
     specialties: ['Trash into Art', 'Gifts', 'Wood & Brass'],
     portraitKey: 'artisan-upcycler',
     upcyclesWaste: true,
-    verifiedDirect: true,
+    verifiedDirect: false,
   },
   {
     id: 'art-madhubani-mithila',
@@ -125,7 +125,7 @@ export const SEED_ARTISANS: Artisan[] = [
     specialties: ['Paintings & Drawings', 'Gifts'],
     portraitKey: 'artisan-madhubani',
     upcyclesWaste: false,
-    verifiedDirect: true,
+    verifiedDirect: false,
   },
 ];
 

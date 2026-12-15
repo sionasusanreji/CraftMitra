@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, MapPin, Navigation, Star } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MapPin, Navigation, ShieldCheck, Star } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   ARTISAN_CITY_OPTIONS,
   formatDistanceKm,
@@ -34,6 +35,7 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
   onSelectArtisan,
   onViewAllArtisans,
 }) => {
+  const { t } = useTranslation();
   const [cityFilter, setCityFilter] = useState<string>('All');
   const [sortBy, setSortBy] = useState<MakerSpotlightSortOption>('nearest');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -139,13 +141,13 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="max-w-2xl">
             <p className="text-xs font-semibold text-[#5E5C3E]">
-              Meet the Artisans ·{' '}
+              {t('directory.spotlightEyebrow')} ·{' '}
               {userLocation.isGpsActive
-                ? 'Sorted from Live GPS'
-                : `Distances from ${userLocation.city}`}
+                ? t('directory.sortedFromGps')
+                : t('directory.distancesFromCity', { city: userLocation.city })}
             </p>
             <h2 className="mt-1 font-display text-3xl font-semibold text-[#3E342B]">
-              Featured Indian Artisans & Studios
+              {t('directory.spotlightHeading')}
             </h2>
           </div>
 
@@ -154,7 +156,7 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
 
             <div className="flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-1.5">
               <label htmlFor="spotlight-sort-by" className="text-[11px] font-semibold text-[#6C5E52]">
-                Sort by
+                {t('common.sortBy')}
               </label>
               <select
                 id="spotlight-sort-by"
@@ -162,9 +164,9 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
                 onChange={(e) => setSortBy(e.target.value as MakerSpotlightSortOption)}
                 className="bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none"
               >
-                <option value="nearest">Nearest First</option>
-                <option value="rating">Rating</option>
-                <option value="name">Name</option>
+                <option value="nearest">{t('directory.sortNearest')}</option>
+                <option value="rating">{t('directory.sortRating')}</option>
+                <option value="name">{t('directory.sortName')}</option>
               </select>
             </div>
 
@@ -173,7 +175,7 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
               onClick={onViewAllArtisans}
               className="whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-white px-4 py-2 text-xs font-semibold text-[#8B5E3C] transition-colors hover:bg-[#8B5E3C] hover:text-white"
             >
-              View All Artisans →
+              {t('directory.viewAllArtisans')}
             </button>
           </div>
         </div>
@@ -181,10 +183,12 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
         {total === 0 ? (
           <div className="mt-8 rounded-2xl border border-[#DFD3BF] bg-white p-10 text-center">
             <p className="font-display text-lg font-semibold text-[#3E342B]">
-              No workshops registered directly in {cityFilter} yet.
+              {t('directory.noWorkshopsInCity', { city: cityFilter })}
             </p>
             <p className="mt-1 text-xs text-[#6C5E52]">
-              Reset to All Cities with Nearest First sorting to see the closest studios to {userLocation.isGpsActive ? 'your location' : userLocation.city}.
+              {t('directory.emptyBody', {
+                location: userLocation.isGpsActive ? t('directory.yourLocation') : userLocation.city,
+              })}
             </p>
             <button
               type="button"
@@ -194,7 +198,7 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
               }}
               className="mt-4 rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#744C2F]"
             >
-              Show All Cities
+              {t('directory.showAllCities')}
             </button>
           </div>
         ) : (
@@ -204,14 +208,14 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
             aria-roledescription="carousel"
-            aria-label="Featured Indian Artisans Spotlight"
+            aria-label={t('directory.spotlightHeading')}
           >
             {/* Previous Arrow Button */}
             {total > 1 && (
               <button
                 type="button"
                 onClick={handlePrev}
-                aria-label="Previous artisan"
+                aria-label={t('directory.prevArtisanAria')}
                 className="absolute left-1 top-1/2 z-30 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[#DFD3BF] bg-white/95 text-[#3E342B] shadow-md transition-colors hover:border-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white sm:left-4"
               >
                 <ChevronLeft className="h-5 w-5" />
@@ -223,7 +227,7 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
               <button
                 type="button"
                 onClick={handleNext}
-                aria-label="Next artisan"
+                aria-label={t('directory.nextArtisanAria')}
                 className="absolute right-1 top-1/2 z-30 inline-flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-[#DFD3BF] bg-white/95 text-[#3E342B] shadow-md transition-colors hover:border-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white sm:right-4"
               >
                 <ChevronRight className="h-5 w-5" />
@@ -281,11 +285,24 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
                           </h3>
                           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#A3A17A]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#5E5C3E]">
                             <Star className="h-3 w-3 fill-[#D4A017] text-[#D4A017]" />
-                            {rating.toFixed(1)} · {artisan.yearsExperience}y
+                            {rating.toFixed(1)} · {t('directory.yearsShort', { years: artisan.yearsExperience })}
                           </span>
                         </div>
 
-                        <p className="mt-1 text-xs font-semibold text-[#8B5E3C]">
+                        <div className="mt-1.5">
+                          {artisan.verifiedDirect ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[#2A6F68]/25 bg-[#2A6F68]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#2A6F68]">
+                              <ShieldCheck className="h-3 w-3 shrink-0" />
+                              <span>{t('common.verifiedArtisan')}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-medium text-[#6C5E52]">
+                              {t('common.verificationPending')}
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="mt-1.5 text-xs font-semibold text-[#8B5E3C]">
                           {artisan.craftTradition}
                         </p>
 
@@ -304,7 +321,9 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
                             }`}
                           >
                             <Navigation className="h-2.5 w-2.5" />
-                            {formatDistanceKm(distanceKm)}
+                            {formatDistanceKm(distanceKm, (distance) =>
+                              t('directory.kmAway', { distance }),
+                            )}
                           </span>
                         </div>
 
@@ -323,11 +342,11 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
                             }}
                             className="w-full rounded-lg bg-[#8B5E3C] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
                           >
-                            View Storefront
+                            {t('common.viewStorefront')}
                           </button>
                         ) : (
                           <span className="block w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-4 py-2.5 text-center text-xs font-semibold text-[#6C5E52]">
-                            Focus Artisan
+                            {t('directory.focusArtisan')}
                           </span>
                         )}
                       </div>
@@ -347,7 +366,7 @@ export const MeetTheMakerSpotlight: React.FC<MeetTheMakerSpotlightProps> = ({
                       key={artisan.id}
                       type="button"
                       onClick={() => handleSelectIndex(idx)}
-                      aria-label={`Show ${artisan.name}`}
+                      aria-label={t('directory.showArtisanAria', { name: artisan.name })}
                       aria-current={isActive ? 'true' : undefined}
                       className={`h-2 rounded-full transition-all duration-300 ${
                         isActive

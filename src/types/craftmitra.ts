@@ -11,6 +11,7 @@ export type ActivePage =
 export type AuthRole = 'guest' | 'buyer' | 'artisan';
 export type UserRole = 'buyer' | 'artisan';
 export type ActiveAccountMode = 'buyer' | 'artisan';
+export type SupportedLanguage = 'en' | 'hi' | 'kn' | 'ml' | 'ta' | 'te' | 'bn';
 
 export interface UserSession {
   id: string;
@@ -24,6 +25,7 @@ export interface UserSession {
   defaultAddress?: string;
   defaultCity?: string;
   defaultPincode?: string;
+  preferredLanguage?: SupportedLanguage;
 }
 
 export type StudioCraftId = 'vase' | 'lamp' | 'textile' | 'sculpture' | 'tote';
@@ -116,6 +118,80 @@ export type SurfaceFinishType =
   | 'raw_handloom'
   | 'polished_rosewood';
 
+export type DesignPreviewMode = 'editable_3d' | 'concept_visual';
+
+export type ThreeDPartPrimitive =
+  | 'lathe'
+  | 'cylinder'
+  | 'box'
+  | 'rounded_box'
+  | 'sphere'
+  | 'torus'
+  | 'cone'
+  | 'tube';
+
+export type ThreeDMaterialSlot = 'primary' | 'secondary' | 'accent' | 'trim' | 'emissive';
+
+export interface ThreeDPartSpec {
+  id: string;
+  label: string;
+  primitive: ThreeDPartPrimitive;
+  position: [number, number, number];
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+  /**
+   * Primitive sizing parameters:
+   * - cylinder/cone: [radiusTop, radiusBottom, height]
+   * - box/rounded_box: [width, height, depth]
+   * - sphere: [radius]
+   * - torus: [radius, tubeRadius]
+   * - tube: [tubeRadius] (with curvePoints)
+   */
+  dimensions?: number[];
+  /** [radius, y] profile points for LatheGeometry */
+  profilePoints?: Array<[number, number]>;
+  /** [x, y, z] control points for TubeGeometry */
+  curvePoints?: Array<[number, number, number]>;
+  materialSlot: ThreeDMaterialSlot;
+  applyMotif?: boolean;
+  repeatRingCount?: number;
+  repeatRadius?: number;
+}
+
+export interface ComponentSceneSpec {
+  parts: ThreeDPartSpec[];
+  unitScale?: number;
+}
+
+export interface ConceptColorSlot {
+  slot: string;
+  label: string;
+  hex: string;
+}
+
+export interface DesignBlueprint {
+  title: string;
+  description: string;
+  handicraftType: string;
+  craftCategory: CraftCategory;
+  suggestedMaterial: string;
+  finishAndTexture: string;
+  dimensionsText: string;
+  primaryColorName: string;
+  secondaryColorName: string;
+  primaryHex: string;
+  secondaryHex: string;
+  accentHex: string;
+  patternsAndDetails: string[];
+  traditionalInfluences: string[];
+  artisanInstructions: string;
+  previewMode: DesignPreviewMode;
+  previewReason: string;
+  conceptSvg?: string;
+  conceptSlots?: ConceptColorSlot[];
+  originalPrompt: string;
+}
+
 export interface ThreeDConfig {
   shape: ThreeDShape;
   materialType: ThreeDMaterial;
@@ -130,6 +206,9 @@ export interface ThreeDConfig {
   patternDensity?: number;
   surfaceFinish?: SurfaceFinishType;
   lampGlowEnabled?: boolean;
+  previewMode?: DesignPreviewMode;
+  assemblySpec?: ComponentSceneSpec;
+  designBlueprint?: DesignBlueprint;
 }
 
 export interface CraftDNA {

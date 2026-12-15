@@ -19,7 +19,7 @@
       ],
       "portraitKey": "artisan-potter",
       "upcyclesWaste": false,
-      "verifiedDirect": true
+      "verifiedDirect": false
     },
     {
       "id": "art-bastar-dhokra",
@@ -40,7 +40,7 @@
       ],
       "portraitKey": "artisan-metalsmith",
       "upcyclesWaste": true,
-      "verifiedDirect": true
+      "verifiedDirect": false
     },
     {
       "id": "art-kutch-ajrakh",
@@ -61,7 +61,7 @@
       ],
       "portraitKey": "artisan-weaver",
       "upcyclesWaste": false,
-      "verifiedDirect": true
+      "verifiedDirect": false
     },
     {
       "id": "art-channapatna-wood",
@@ -82,7 +82,7 @@
       ],
       "portraitKey": "artisan-woodcarver",
       "upcyclesWaste": false,
-      "verifiedDirect": true
+      "verifiedDirect": false
     },
     {
       "id": "art-puri-pattachitra",
@@ -103,7 +103,7 @@
       ],
       "portraitKey": "artisan-painter",
       "upcyclesWaste": false,
-      "verifiedDirect": true
+      "verifiedDirect": false
     },
     {
       "id": "art-kochi-upcycle",
@@ -125,7 +125,7 @@
       ],
       "portraitKey": "artisan-upcycler",
       "upcyclesWaste": true,
-      "verifiedDirect": true
+      "verifiedDirect": false
     },
     {
       "id": "art-madhubani-mithila",
@@ -146,7 +146,7 @@
       ],
       "portraitKey": "artisan-madhubani",
       "upcyclesWaste": false,
-      "verifiedDirect": true
+      "verifiedDirect": false
     }
   ],
   "products": [
@@ -157,7 +157,7 @@
       "category": "Pottery",
       "priceINR": 3450,
       "artisanId": "art-jaipur-pottery",
-      "stock": 9,
+      "stock": 8,
       "customizable": true,
       "isTrashToArt": false,
       "dimensions": "26 cm H × 16 cm Ø",
@@ -211,7 +211,7 @@
       "category": "Wood & Brass",
       "priceINR": 4800,
       "artisanId": "art-bastar-dhokra",
-      "stock": 5,
+      "stock": 3,
       "customizable": true,
       "isTrashToArt": true,
       "dimensions": "19 cm H × 21 cm L",
@@ -266,7 +266,7 @@
       "category": "Textiles",
       "priceINR": 2650,
       "artisanId": "art-kutch-ajrakh",
-      "stock": 14,
+      "stock": 13,
       "customizable": false,
       "isTrashToArt": false,
       "dimensions": "215 cm × 75 cm",
@@ -697,6 +697,83 @@
     }
   ],
   "orders": [
+    {
+      "id": "CM-2026-4864",
+      "createdAt": "2026-12-02T17:11:31.161Z",
+      "buyerName": "Ananya Kulkarni",
+      "buyerEmail": "ananya.k@example.in",
+      "buyerPhone": "+91 9876543210",
+      "shippingAddress": "#14, ABC Layout, 12th Cross Main Road, Ejipura",
+      "city": "Bengaluru",
+      "pincode": "560098",
+      "paymentMethod": "UPI",
+      "paymentDetail": "Simulated UPI: an***@okhdfcbank",
+      "paymentReference": "SIM-TXN-6DUOUP-4415",
+      "paymentStatus": "Simulated Paid",
+      "status": "Paid",
+      "items": [
+        {
+          "productId": "prod-kutch-ajrakh",
+          "title": "Indigo Starlight Ajrakh Stole",
+          "priceINR": 2650,
+          "quantity": 1,
+          "artisanId": "art-kutch-ajrakh",
+          "artisanName": "AbdulJabbar Khatri",
+          "workshopName": "Ajrakhpur Natural Dye Studio"
+        }
+      ],
+      "subtotalINR": 2650,
+      "shippingINR": 0,
+      "totalINR": 2650,
+      "trackingCode": "IND-CRAFT-20447",
+      "artisanNote": "Simulated online payment confirmed. Artisan workshop notified to begin preparation.",
+      "estimatedDelivery": "2026-12-09",
+      "isCustomOrder": false,
+      "idempotencyKey": "idem-mx6du58o-pp829j"
+    },
+    {
+      "id": "CM-2026-6501",
+      "createdAt": "2026-12-02T17:07:22.298Z",
+      "buyerName": "Ananya Kulkarni",
+      "buyerEmail": "ananya.k@example.in",
+      "buyerPhone": "+91 9876543210",
+      "shippingAddress": "#14, ABC Layout, 12th Cross Main Road, Ejipura",
+      "city": "Bengaluru",
+      "pincode": "560098",
+      "paymentMethod": "UPI",
+      "paymentDetail": "Simulated UPI: de***@okicici",
+      "paymentReference": "SIM-TXN-6DPCT6-1165",
+      "paymentStatus": "Simulated Paid",
+      "status": "Paid",
+      "items": [
+        {
+          "productId": "prod-bastar-bull",
+          "title": "Nandi Coiled-Wire Brass Sculpture",
+          "priceINR": 4800,
+          "quantity": 2,
+          "artisanId": "art-bastar-dhokra",
+          "artisanName": "Sukmati Baghel",
+          "workshopName": "Kondagaon Dhokra Foundry"
+        },
+        {
+          "productId": "prod-jaipur-urn",
+          "title": "Mehrab Cobalt Floral Urn",
+          "priceINR": 3450,
+          "quantity": 1,
+          "artisanId": "art-jaipur-pottery",
+          "artisanName": "Raghavendra Kumawat",
+          "workshopName": "Neelam Blue Pottery Karkhana"
+        }
+      ],
+      "subtotalINR": 13050,
+      "shippingINR": 0,
+      "totalINR": 13050,
+      "trackingCode": "IND-CRAFT-93807",
+      "artisanNote": "Simulated online payment confirmed. Artisan workshop notified to begin preparation.",
+      "estimatedDelivery": "2026-12-09",
+      "isCustomOrder": false,
+      "idempotencyKey": "idem-mx6dijwq-cx69u7"
+    },
     {
       "id": "CM-2026-4812",
       "createdAt": "2026-11-12T10:15:00.000Z",

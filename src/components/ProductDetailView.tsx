@@ -17,6 +17,7 @@ import {
   Store,
   X,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { CraftArtwork } from './CraftArtwork';
 import { Craft3DViewer } from './Craft3DViewer';
 import {
@@ -44,6 +45,8 @@ interface ProductDetailViewProps {
   product: Product;
   artisan?: Artisan;
   artisans: Artisan[];
+  localizedProduct?: Product;
+  localizedArtisan?: Artisan;
   currentUser?: UserSession | null;
   initialOpenCustomizer?: boolean;
   backLabel?: string;
@@ -83,9 +86,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   product,
   artisan,
   artisans,
+  localizedProduct,
+  localizedArtisan,
   currentUser = null,
   initialOpenCustomizer = false,
-  backLabel = 'Back to Marketplace',
+  backLabel,
   onBackToMarketplace,
   onAddToCart,
   onViewArtisan,
@@ -94,6 +99,10 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   onSubmitCustomOrder,
   onOpenOrderTracking,
 }) => {
+  const { t } = useTranslation();
+  const displayProduct = localizedProduct ?? product;
+  const displayArtisan = localizedArtisan ?? artisan;
+  const resolvedBackLabel = backLabel || t('common.backToMarketplace');
   const [stageMode, setStageMode] = useState<'photo' | '3d'>('photo');
   const [customizerOpen, setCustomizerOpen] = useState(initialOpenCustomizer);
   const [customNote, setCustomNote] = useState('');
@@ -143,7 +152,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     setAiNarrative(null);
     setCustomSuccess(null);
     setCustomError(null);
-  }, [product]);
+  }, [product.id]);
 
   useEffect(() => {
     setCustomizerOpen(initialOpenCustomizer);
@@ -348,7 +357,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
   const handleSaveDesignClick = () => {
     if (!currentUser && onRequestAuth) {
-      onRequestAuth('Sign in to save your custom craft design', (session) => {
+      onRequestAuth(t('product.signInToSaveDesign'), (session) => {
         executeSaveDesign(session);
       });
       return;
@@ -368,11 +377,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
     if (effectiveEmail && !buyerEmail.trim()) setBuyerEmail(effectiveEmail);
 
     if (!effectiveName) {
-      setCustomError('Please enter your Name to send this custom brief.');
+      setCustomError(t('product.nameRequiredError'));
       return;
     }
     if (commissionMode === 'pay_now' && !shippingAddress.trim()) {
-      setCustomError('Signed in! Enter your delivery street address below to finish commissioning.');
+      setCustomError(t('product.addressRequiredError'));
       return;
     }
     setSubmittingCustom(true);
@@ -398,11 +407,16 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
       });
       setCustomSuccess(
         result.orderId
-          ? `Custom commission confirmed (${result.orderId})! Sent directly to ${artisan?.workshopName ?? 'the workshop'}.`
-          : `Custom design request sent directly to ${artisan?.workshopName ?? 'the workshop'}.`,
+          ? t('product.confirmOrderSuccess', {
+              orderId: result.orderId,
+              workshop: displayArtisan?.workshopName ?? t('product.workshopFallback'),
+            })
+          : t('product.sendRequestSuccess', {
+              workshop: displayArtisan?.workshopName ?? t('product.workshopFallback'),
+            }),
       );
     } catch (err) {
-      setCustomError(err instanceof Error ? err.message : 'Unable to submit custom request.');
+      setCustomError(err instanceof Error ? err.message : t('product.submitFailedError'));
     } finally {
       setSubmittingCustom(false);
     }
@@ -411,7 +425,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
   const handleCommissionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser && onRequestAuth) {
-      onRequestAuth('Sign in to submit your custom brief to an artisan', (session) => {
+      onRequestAuth(t('product.signInToSubmitBrief'), (session) => {
         void executeCommissionSubmit(session);
       });
       return;
@@ -429,13 +443,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-white px-4 py-2 text-xs font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          <span>{backLabel}</span>
+          <span>{resolvedBackLabel}</span>
         </button>
 
         <div className="flex items-center gap-2 text-xs text-[#6C5E52]">
-          <span>{product.category}</span>
+          <span>{t(`common.categories.${product.category}`, { defaultValue: product.category })}</span>
           <span aria-hidden="true">·</span>
-          <span>{product.craftDna.origin}</span>
+          <span>{displayProduct.craftDna.origin}</span>
         </div>
       </div>
 
@@ -455,7 +469,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       : 'text-[#6C5E52] hover:text-[#3E342B]'
                   }`}
                 >
-                  Craft Photo
+                  {t('product.craftPhoto')}
                 </button>
                 <button
                   type="button"
@@ -467,21 +481,21 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   }`}
                 >
                   <Box className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                  <span>3D Model Preview</span>
+                  <span>{t('product.threeDModelPreview')}</span>
                 </button>
               </div>
 
               <span className="text-xs font-medium text-[#6C5E52]">
-                {stageMode === '3d' ? 'Drag to rotate · Scroll to zoom' : product.dimensions}
+                {stageMode === '3d' ? t('product.dragRotateZoom') : product.dimensions}
               </span>
             </div>
 
             {stageMode === '3d' ? (
-              <Craft3DViewer config={config} title={product.title} heightClass="h-[440px]" />
+              <Craft3DViewer config={config} title={displayProduct.title} heightClass="h-[440px]" />
             ) : (
               <CraftArtwork
                 artworkKey={product.artworkKey}
-                title={product.title}
+                title={displayProduct.title}
                 imageDataUrl={product.imageDataUrl}
                 aspectClass="aspect-[4/3]"
               />
@@ -493,22 +507,22 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E9DDC8] pb-4">
               <div>
                 <p className="text-xs font-semibold text-[#5E5C3E]">
-                  Verified Craft DNA Provenance
+                  {t('product.verifiedCraftDna')}
                 </p>
                 <h2 className="mt-0.5 font-display text-xl font-semibold text-[#3E342B]">
-                  Materials, Technique & Heritage Breakdown
+                  {t('product.materialsTechniqueTitle')}
                 </h2>
               </div>
               <span className="font-mono text-xs font-semibold tabular-nums text-[#8B5E3C]">
-                {artisanSharePercent}% Direct to Workshop
+                {t('product.directToWorkshopPercent', { percent: artisanSharePercent })}
               </span>
             </div>
 
             <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2">
               <div className="rounded-xl bg-[#F7F2E8] p-4 border border-[#DFD3BF]">
-                <p className="text-xs font-semibold text-[#3E342B]">Materials Used</p>
+                <p className="text-xs font-semibold text-[#3E342B]">{t('product.materialsUsed')}</p>
                 <ul className="mt-2 space-y-1.5 text-sm text-[#6C5E52]">
-                  {product.craftDna.materials.map((m) => (
+                  {displayProduct.craftDna.materials.map((m) => (
                     <li key={m} className="flex items-start gap-2">
                       <Layers className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#5E5C3E]" />
                       <span>{m}</span>
@@ -518,12 +532,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               </div>
 
               <div className="rounded-xl bg-[#F7F2E8] p-4 border border-[#DFD3BF]">
-                <p className="text-xs font-semibold text-[#3E342B]">Traditional Techniques</p>
+                <p className="text-xs font-semibold text-[#3E342B]">{t('product.traditionalTechniques')}</p>
                 <ul className="mt-2 space-y-1.5 text-sm text-[#6C5E52]">
-                  {product.craftDna.techniques.map((t) => (
-                    <li key={t} className="flex items-start gap-2">
+                  {displayProduct.craftDna.techniques.map((tech) => (
+                    <li key={tech} className="flex items-start gap-2">
                       <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
-                      <span>{t}</span>
+                      <span>{tech}</span>
                     </li>
                   ))}
                 </ul>
@@ -532,23 +546,23 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
 
             <div className="mt-5 grid grid-cols-1 gap-4 border-t border-[#E9DDC8] pt-4 sm:grid-cols-3">
               <div>
-                <p className="text-xs text-[#6C5E52]">Region / Origin</p>
+                <p className="text-xs text-[#6C5E52]">{t('product.regionOrigin')}</p>
                 <p className="mt-0.5 flex items-center gap-1 text-sm font-medium text-[#3E342B]">
                   <MapPin className="h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
-                  <span>{product.craftDna.origin}</span>
+                  <span>{displayProduct.craftDna.origin}</span>
                 </p>
               </div>
               <div>
-                <p className="text-xs text-[#6C5E52]">Crafting Hours</p>
+                <p className="text-xs text-[#6C5E52]">{t('product.craftingHours')}</p>
                 <p className="mt-0.5 flex items-center gap-1 font-mono text-sm font-semibold tabular-nums text-[#3E342B]">
                   <Clock className="h-3.5 w-3.5 shrink-0 text-[#5E5C3E]" />
-                  <span>{product.craftDna.laborHours} hours by hand</span>
+                  <span>{t('product.hoursByHand', { hours: product.craftDna.laborHours })}</span>
                 </p>
               </div>
               <div>
-                <p className="text-xs text-[#6C5E52]">Dimensions & Dispatch</p>
+                <p className="text-xs text-[#6C5E52]">{t('product.dimensionsDispatch')}</p>
                 <p className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#3E342B]">
-                  {product.leadTimeDays} days · {product.weightGrams}g
+                  {t('product.daysWeight', { days: product.leadTimeDays, grams: product.weightGrams })}
                 </p>
               </div>
             </div>
@@ -557,11 +571,11 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#C7C5A8] bg-[#F1EFE2] p-4 text-xs text-[#3E342B]">
                 <Recycle className="mt-0.5 h-4 w-4 shrink-0 text-[#5E5C3E]" />
                 <div>
-                  <span className="font-semibold">Trash into Art Impact: </span>
+                  <span className="font-semibold">{t('product.trashImpactLabel')} </span>
                   <span>
-                    {product.craftDna.sustainabilityNote}
+                    {displayProduct.craftDna.sustainabilityNote}
                     {product.craftDna.wasteDivertedKg
-                      ? ` (${product.craftDna.wasteDivertedKg} kg discarded material reclaimed)`
+                      ? t('product.reclaimedKgParens', { kg: product.craftDna.wasteDivertedKg })
                       : ''}
                   </span>
                 </div>
@@ -571,20 +585,20 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             {/* Handmade vs Mass-Produced Value Table */}
             <div className="mt-5 border-t border-[#E9DDC8] pt-4">
               <p className="text-xs font-semibold text-[#3E342B]">
-                CraftMitra Direct vs. Mass-Produced Retail
+                {t('product.vsMassProducedTitle')}
               </p>
               <div className="mt-2.5 overflow-hidden rounded-xl border border-[#DFD3BF]">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-[#E9DDC8] text-[#3E342B]">
                     <tr>
-                      <th className="px-3.5 py-2.5 font-semibold">CraftMitra Handmade</th>
+                      <th className="px-3.5 py-2.5 font-semibold">{t('product.colHandmade')}</th>
                       <th className="px-3.5 py-2.5 font-semibold text-[#6C5E52]">
-                        Mass-Produced Replica
+                        {t('product.colMassProduced')}
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E9DDC8] bg-white">
-                    {product.craftDna.massProducedContrast.map((row, idx) => (
+                    {displayProduct.craftDna.massProducedContrast.map((row, idx) => (
                       <tr key={idx}>
                         <td className="px-3.5 py-2.5 font-medium text-[#3E342B]">
                           {row.craftMitra}
@@ -604,91 +618,93 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           <div className="rounded-2xl border border-[#DFD3BF] bg-white p-6">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#6C5E52]">
               <span>
-                {product.stock > 0 ? `${product.stock} ready in workshop` : 'Made to order'}
+                {product.stock > 0
+                  ? t('product.readyInWorkshop', { count: product.stock })
+                  : t('common.madeToOrder')}
               </span>
               {product.customizable && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-[#8B5E3C]">Customizable</span>
+                  <span className="text-[#8B5E3C]">{t('common.customizable')}</span>
                 </>
               )}
               {product.isTrashToArt && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-[#5E5C3E]">Upcycled</span>
+                  <span className="text-[#5E5C3E]">{t('common.upcycled')}</span>
                 </>
               )}
               {isOwnListing && (
                 <span className="ml-auto rounded-full border border-[#8B5E3C]/35 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
-                  Your Listing
+                  {t('common.yourListing')}
                 </span>
               )}
             </div>
 
             <h1 className="mt-2 font-display text-3xl font-semibold leading-tight text-[#3E342B]">
-              {product.title}
+              {displayProduct.title}
             </h1>
-            <p className="mt-1 text-sm text-[#6C5E52]">{product.subtitle}</p>
+            <p className="mt-1 text-sm text-[#6C5E52]">{displayProduct.subtitle}</p>
 
             <div className="mt-4 flex items-baseline justify-between border-y border-[#E9DDC8] py-4">
               <span className="font-mono text-3xl font-semibold tabular-nums text-[#3E342B]">
                 ₹{product.priceINR.toLocaleString('en-IN')}
               </span>
               <span className="text-xs text-[#6C5E52]">
-                Free eco-safe shipping above ₹2,500
+                {t('product.freeShippingThreshold')}
               </span>
             </div>
 
-            <p className="mt-4 text-sm leading-relaxed text-[#3E342B]">{product.description}</p>
+            <p className="mt-4 text-sm leading-relaxed text-[#3E342B]">{displayProduct.description}</p>
 
             {/* Price Transparency Breakdown */}
             <div className="mt-5 rounded-xl border border-[#DFD3BF] bg-[#F7F2E8] p-4">
               <div className="flex items-center justify-between text-xs font-semibold text-[#3E342B]">
-                <span>Price Transparency Breakdown</span>
-                <span className="text-[#5E5C3E]">Zero Middlemen</span>
+                <span>{t('product.priceBreakdownTitle')}</span>
+                <span className="text-[#5E5C3E]">{t('product.zeroMiddlemen')}</span>
               </div>
 
               <div className="mt-2.5 flex h-2.5 w-full overflow-hidden rounded-full bg-[#DFD3BF]">
                 <div
                   style={{ width: `${artisanSharePercent}%` }}
                   className="bg-[#8B5E3C]"
-                  title="Direct Artisan Payout"
+                  title={t('product.directArtisanPayout')}
                 />
                 <div
                   style={{ width: '7%' }}
                   className="bg-[#A3A17A]"
-                  title="Eco-Packaging & Transit"
+                  title={t('product.ecoPackagingTransit')}
                 />
                 <div
                   style={{ width: `${Math.max(2, 100 - artisanSharePercent - 7)}%` }}
                   className="bg-[#6C5E52]"
-                  title="CraftMitra Platform Fee"
+                  title={t('product.platformFee')}
                 />
               </div>
 
               <div className="mt-3 space-y-1.5 text-xs">
                 <div className="flex justify-between">
                   <span className="text-[#3E342B]">
-                    Artisan Studio & Materials ({artisanSharePercent}%)
+                    {t('product.artisanStudioMaterials', { percent: artisanSharePercent })}
                   </span>
                   <span className="font-mono font-semibold tabular-nums text-[#8B5E3C]">
                     ₹{artisanShareINR.toLocaleString('en-IN')}
                   </span>
                 </div>
                 <div className="flex justify-between text-[#6C5E52]">
-                  <span>Plastic-Free Packing & Dispatch (7%)</span>
+                  <span>{t('product.plasticFreePacking')}</span>
                   <span className="font-mono tabular-nums">
                     ₹{packagingINR.toLocaleString('en-IN')}
                   </span>
                 </div>
                 <div className="flex justify-between text-[#6C5E52]">
-                  <span>Platform & Payment Ops ({100 - artisanSharePercent - 7}%)</span>
+                  <span>{t('product.platformOps', { percent: 100 - artisanSharePercent - 7 })}</span>
                   <span className="font-mono tabular-nums">
                     ₹{platformINR.toLocaleString('en-IN')}
                   </span>
                 </div>
                 <div className="flex justify-between border-t border-[#DFD3BF] pt-1.5 text-[11px] text-[#6C5E52]">
-                  <span>Typical gallery retail with middlemen</span>
+                  <span>{t('product.typicalRetail')}</span>
                   <span className="font-mono line-through tabular-nums">
                     ₹{retailEquivalentINR.toLocaleString('en-IN')}
                   </span>
@@ -697,17 +713,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
             </div>
 
             {/* Artisan Storefront Link Card */}
-            {artisan && (
+            {artisan && displayArtisan && (
               <div className="mt-5 flex items-center justify-between gap-3 rounded-xl border border-[#DFD3BF] bg-white p-4">
                 <div>
                   <p className="text-xs font-medium text-[#5E5C3E]">
-                    {artisan.galleryType} · {artisan.yearsExperience} yrs heritage
+                    {t(`common.galleryTypes.${artisan.galleryType}`, { defaultValue: artisan.galleryType })} · {artisan.yearsExperience} {t('product.yrsHeritage')}
                   </p>
                   <p className="font-display text-base font-semibold text-[#3E342B]">
-                    {artisan.name}
+                    {displayArtisan.name}
                   </p>
                   <p className="text-xs text-[#6C5E52]">
-                    {artisan.workshopName} · {artisan.city}, {artisan.state}
+                    {displayArtisan.workshopName} · {displayArtisan.city}, {displayArtisan.state}
                   </p>
                 </div>
                 <button
@@ -716,7 +732,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#8B5E3C] hover:bg-[#8B5E3C] hover:text-white"
                 >
                   <Store className="h-3.5 w-3.5" />
-                  <span>View Storefront</span>
+                  <span>{t('common.viewStorefront')}</span>
                 </button>
               </div>
             )}
@@ -727,14 +743,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   htmlFor="pdp-custom-note"
                   className="block text-xs font-semibold text-[#3E342B]"
                 >
-                  Optional Personalization Note
+                  {t('product.personalizationNoteLabel')}
                 </label>
                 <input
                   id="pdp-custom-note"
                   type="text"
                   value={customNote}
                   onChange={(e) => setCustomNote(e.target.value)}
-                  placeholder="E.g. Warm cobalt rim, custom monogram or gift wrap..."
+                  placeholder={t('product.personalizationPlaceholder')}
                   className="mt-1.5 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
                 />
               </div>
@@ -747,7 +763,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 onClick={handleAdd}
                 title={
                   isOwnListing
-                    ? 'You cannot add your own studio listing to cart'
+                    ? t('common.cannotAddOwnListing')
                     : undefined
                 }
                 className={`flex w-full items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-semibold transition-colors ${
@@ -757,19 +773,19 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 }`}
               >
                 {isOwnListing ? (
-                  <span>Your Listing — Add to Cart Disabled</span>
+                  <span>{t('product.ownListingDisabledBtn')}</span>
                 ) : addedFeedback ? (
                   <>
                     <Check className="h-4 w-4" />
-                    <span>Added to Shopping Bag</span>
+                    <span>{t('product.addedToBagBtn')}</span>
                   </>
                 ) : (
-                  <span>Add to Bag — ₹{product.priceINR.toLocaleString('en-IN')}</span>
+                  <span>{t('product.addToBagPriceBtn', { price: product.priceINR.toLocaleString('en-IN') })}</span>
                 )}
               </button>
               {isOwnListing && (
                 <p className="text-center text-xs text-[#6C5E52]">
-                  You are signed in as this studio&apos;s artisan. You can still order pieces from other workshops.
+                  {t('product.ownStudioNotice')}
                 </p>
               )}
 
@@ -779,7 +795,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#A3A17A]/50 bg-[#F7F2E8] px-5 py-3 text-sm font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
               >
                 <Sparkles className="h-4 w-4 text-[#8B5E3C]" />
-                <span>Open AI Customizer Drawer</span>
+                <span>{t('product.openCustomizerDrawerBtn')}</span>
               </button>
             </div>
           </div>
@@ -792,16 +808,16 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
           className="fixed inset-0 z-50 flex justify-end bg-black/45"
           role="dialog"
           aria-modal="true"
-          aria-label="AI Customizer Drawer"
+          aria-label={t('product.customizerDrawerAria')}
         >
           <div className="flex h-full w-full max-w-2xl flex-col border-l border-[#DFD3BF] bg-[#F7F2E8] shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#DFD3BF] bg-white px-6 py-4">
               <div>
                 <p className="text-xs font-semibold text-[#5E5C3E]">
-                  Co-Design Studio · {artisan?.name ?? 'Master Artisan'}
+                  {t('product.coDesignStudio', { name: displayArtisan?.name ?? t('common.masterArtisan') })}
                 </p>
                 <h2 className="font-display text-xl font-semibold text-[#3E342B]">
-                  AI Customizer & Live 3D Preview
+                  {t('product.customizerHeading')}
                 </h2>
               </div>
               <div className="flex items-center gap-2">
@@ -820,13 +836,13 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                     ) : (
                       <Bookmark className="h-3.5 w-3.5" />
                     )}
-                    <span>{designSavedFeedback ? 'Saved' : 'Save Design'}</span>
+                    <span>{designSavedFeedback ? t('common.saved') : t('product.saveDesign')}</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setCustomizerOpen(false)}
-                  aria-label="Close AI Customizer"
+                  aria-label={t('product.closeCustomizerAria')}
                   className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:bg-[#E9DDC8]"
                 >
                   <X className="h-4 w-4" />
@@ -843,10 +859,10 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 {!parsedConcept.matchedSpecificShape && (
                   <div className="border-t border-[#DFD3BF] bg-[#F7F2E8] px-4 py-3 text-xs">
                     <p className="font-semibold text-[#8B5E3C]">
-                      Custom Craft Concept Preview
+                      {t('product.customCraftConceptPreview')}
                     </p>
                     <p className="mt-1 italic text-[#3E342B]">
-                      “{aiPrompt.trim() || 'Custom handmade piece'}”
+                      “{aiPrompt.trim() || t('product.defaultConceptFallback', { defaultValue: 'Custom handmade piece' })}”
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       {parsedConcept.colorTags.map((c) => (
@@ -878,25 +894,29 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               <div className="rounded-xl border border-[#DFD3BF] bg-white p-4">
                 <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                   <div>
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Craft Category</p>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">{t('product.craftCategoryLabel')}</p>
                     <p className="mt-0.5 font-semibold text-[#3E342B]">
-                      {parsedConcept.craftCategory}
+                      {parsedConcept.craftCategory === 'Paintings & Drawings'
+                        ? t('common.categories.Paintings')
+                        : t(`common.categories.${parsedConcept.craftCategory}`, {
+                            defaultValue: parsedConcept.craftCategory,
+                          })}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Material</p>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">{t('product.materialLabel')}</p>
                     <p className="mt-0.5 font-semibold text-[#5E5C3E]">
                       {parsedConcept.materialLabel}
                     </p>
                   </div>
                   <div>
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Dimensions</p>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">{t('product.dimensionsLabel')}</p>
                     <p className="mt-0.5 font-mono font-semibold text-[#3E342B]">
                       {computedDimensions}
                     </p>
                   </div>
                   <div className="sm:text-right">
-                    <p className="text-[11px] font-medium text-[#6C5E52]">Estimated Price</p>
+                    <p className="text-[11px] font-medium text-[#6C5E52]">{t('product.estimatedPriceLabel')}</p>
                     <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[#8B5E3C]">
                       ₹{estimatedCustomPrice.toLocaleString('en-IN')}
                     </p>
@@ -910,45 +930,45 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   htmlFor="drawer-ai-prompt"
                   className="block text-xs font-semibold text-[#3E342B]"
                 >
-                  Describe Custom Craft, Motifs, Colors, or Size
+                  {t('product.describeCustomPromptLabel')}
                 </label>
                 <textarea
                   id="drawer-ai-prompt"
                   rows={2}
                   value={aiPrompt}
                   onChange={(e) => handlePromptChange(e.target.value)}
-                  placeholder="Try: 'Indigo cotton tote bag with floral patchwork' or 'Teak wood desk organizer with brass trim'"
+                  placeholder={t('product.describeCustomPromptPlaceholder')}
                   className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
                 />
 
                 {/* Quick Craft-Type Prompt Presets */}
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-medium text-[#6C5E52]">Try:</span>
+                  <span className="text-[11px] font-medium text-[#6C5E52]">{t('product.tryPresetsLabel')}</span>
                   {[
                     {
-                      label: 'Indigo Tote Bag',
+                      key: 'tote',
                       prompt: 'Indigo cotton patchwork tote bag with floral Ajrakh pocket',
                     },
                     {
-                      label: 'Wood Desk Organizer',
+                      key: 'organizer',
                       prompt: 'Teak wood desk organizer box with antique brass drawer pull',
                     },
                     {
-                      label: 'Madhubani Canvas',
+                      key: 'canvas',
                       prompt: 'Madhubani lotus painting in carved wood frame with terracotta and gold',
                     },
                     {
-                      label: 'Terracotta Planter',
+                      key: 'planter',
                       prompt: 'Hand-thrown terracotta planter pot with geometric sage border',
                     },
                   ].map((preset) => (
                     <button
-                      key={preset.label}
+                      key={preset.key}
                       type="button"
                       onClick={() => handlePromptChange(preset.prompt)}
                       className="rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-medium text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:text-[#8B5E3C]"
                     >
-                      {preset.label}
+                      {t(`product.presets.${preset.key}.label`)}
                     </button>
                   ))}
                 </div>
@@ -956,7 +976,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-medium text-[#3E342B] hover:bg-[#E9DDC8]">
                     <ImagePlus className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                    <span>{refImage ? 'Reference Attached' : 'Upload Inspiration Photo'}</span>
+                    <span>{refImage ? t('product.referenceAttached') : t('product.uploadInspirationPhoto')}</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -974,12 +994,12 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                     {aiLoading ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Generating Preview...</span>
+                        <span>{t('product.generatingPreview')}</span>
                       </>
                     ) : (
                       <>
                         <Sparkles className="h-3.5 w-3.5" />
-                        <span>Generate AI Preview</span>
+                        <span>{t('product.generateAiPreview')}</span>
                       </>
                     )}
                   </button>
@@ -994,7 +1014,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 {/* Colors, Dimensions & Craft Controls */}
                 <div className="grid grid-cols-3 gap-2 pt-2">
                   <div>
-                    <label className="block text-[11px] text-[#6C5E52]">Form</label>
+                    <label className="block text-[11px] text-[#6C5E52]">{t('product.formLabel')}</label>
                     <select
                       value={config.shape}
                       onChange={(e) => {
@@ -1004,20 +1024,20 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       }}
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                     >
-                      <option value="vase">Pot / Planter / Vase</option>
-                      <option value="textile">Carpet / Rug / Textile</option>
-                      <option value="sculpture">Sculpture / Idol</option>
-                      <option value="lamp">Luminaire / Lantern</option>
-                      <option value="canvas">Framed Painting / Canvas</option>
-                      <option value="tote">Tote / Bag / Pouch</option>
-                      <option value="organizer">Desk Organizer / Box</option>
-                      <option value="bowl">Turned Bowl</option>
-                      <option value="plate">Medallion / Plate</option>
-                      <option value="concept">Custom Concept</option>
+                      <option value="vase">{t('product.shapes.vase')}</option>
+                      <option value="textile">{t('product.shapes.textile')}</option>
+                      <option value="sculpture">{t('product.shapes.sculpture')}</option>
+                      <option value="lamp">{t('product.shapes.lamp')}</option>
+                      <option value="canvas">{t('product.shapes.canvas')}</option>
+                      <option value="tote">{t('product.shapes.tote')}</option>
+                      <option value="organizer">{t('product.shapes.organizer')}</option>
+                      <option value="bowl">{t('product.shapes.bowl')}</option>
+                      <option value="plate">{t('product.shapes.plate')}</option>
+                      <option value="concept">{t('product.shapes.concept')}</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] text-[#6C5E52]">Material</label>
+                    <label className="block text-[11px] text-[#6C5E52]">{t('product.materialLabel')}</label>
                     <select
                       value={config.materialType}
                       onChange={(e) =>
@@ -1025,15 +1045,15 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       }
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                     >
-                      <option value="ceramic">Ceramic Glaze</option>
-                      <option value="brass">Lost-Wax Brass</option>
-                      <option value="wood">Lacquer Wood</option>
-                      <option value="recycled_glass">Sea-Glass</option>
-                      <option value="terracotta">Terracotta</option>
+                      <option value="ceramic">{t('product.materials.ceramic')}</option>
+                      <option value="brass">{t('product.materials.brass')}</option>
+                      <option value="wood">{t('product.materials.wood')}</option>
+                      <option value="recycled_glass">{t('product.materials.recycled_glass')}</option>
+                      <option value="terracotta">{t('product.materials.terracotta')}</option>
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] text-[#6C5E52]">Motif</label>
+                    <label className="block text-[11px] text-[#6C5E52]">{t('product.motifLabel')}</label>
                     <select
                       value={config.patternMotif}
                       onChange={(e) =>
@@ -1041,17 +1061,17 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       }
                       className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                     >
-                      <option value="floral">Jaipur Floral</option>
-                      <option value="geometric">Ajrakh Star</option>
-                      <option value="tribal">Bastar Tribal</option>
-                      <option value="wave">Coastal Wave</option>
+                      <option value="floral">{t('product.motifs.floral')}</option>
+                      <option value="geometric">{t('product.motifs.geometric')}</option>
+                      <option value="tribal">{t('product.motifs.tribal')}</option>
+                      <option value="wave">{t('product.motifs.wave')}</option>
                     </select>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
                   <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                    <span>Base</span>
+                    <span>{t('product.baseColorLabel')}</span>
                     <input
                       type="color"
                       value={config.primaryHex}
@@ -1060,7 +1080,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                    <span>Motif</span>
+                    <span>{t('product.motifColorLabel')}</span>
                     <input
                       type="color"
                       value={config.secondaryHex}
@@ -1069,7 +1089,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                    <span>Trim</span>
+                    <span>{t('product.trimColorLabel')}</span>
                     <input
                       type="color"
                       value={config.accentHex}
@@ -1082,9 +1102,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <div className="flex justify-between text-[11px] text-[#6C5E52]">
-                      <span>Height</span>
+                      <span>{t('product.heightLabel')}</span>
                       <span className="font-mono tabular-nums">
-                        {Math.round(22 * config.heightScale)} cm
+                        {Math.round(22 * config.heightScale)} {t('common.cmUnit')}
                       </span>
                     </div>
                     <input
@@ -1101,9 +1121,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                   </div>
                   <div>
                     <div className="flex justify-between text-[11px] text-[#6C5E52]">
-                      <span>Width</span>
+                      <span>{t('product.widthLabel')}</span>
                       <span className="font-mono tabular-nums">
-                        {Math.round(16 * config.widthScale)} cm
+                        {Math.round(16 * config.widthScale)} {t('common.cmUnit')}
                       </span>
                     </div>
                     <input
@@ -1128,9 +1148,9 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
               >
                 <div className="flex items-center justify-between border-b border-[#E9DDC8] pb-3">
                   <div>
-                    <p className="text-xs text-[#6C5E52]">Custom Size: {computedDimensions}</p>
+                    <p className="text-xs text-[#6C5E52]">{t('product.customSizeHeader', { dims: computedDimensions })}</p>
                     <h3 className="font-display text-lg font-semibold text-[#3E342B]">
-                      Send Custom Brief to Artisan
+                      {t('product.sendCustomBriefHeading')}
                     </h3>
                   </div>
                   <p className="font-mono text-xl font-semibold tabular-nums text-[#8B5E3C]">
@@ -1152,7 +1172,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                           }}
                           className="mt-2 font-semibold text-[#8B5E3C] underline"
                         >
-                          Open Order Tracking →
+                          {t('product.openOrderTrackingArrow')}
                         </button>
                       </div>
                     </div>
@@ -1163,21 +1183,21 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       <input
                         type="text"
                         required
-                        placeholder="Your Name *"
+                        placeholder={t('product.yourNameRequired')}
                         value={buyerName}
                         onChange={(e) => setBuyerName(e.target.value)}
                         className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs"
                       />
                       <input
                         type="email"
-                        placeholder="Email"
+                        placeholder={t('product.emailPlaceholder')}
                         value={buyerEmail}
                         onChange={(e) => setBuyerEmail(e.target.value)}
                         className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs"
                       />
                       <input
                         type="tel"
-                        placeholder="Phone"
+                        placeholder={t('product.phonePlaceholder')}
                         value={buyerPhone}
                         onChange={(e) => setBuyerPhone(e.target.value)}
                         className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs"
@@ -1194,7 +1214,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                             : 'text-[#6C5E52]'
                         }`}
                       >
-                        Commission & Pay Now
+                        {t('product.commissionPayNow')}
                       </button>
                       <button
                         type="button"
@@ -1205,7 +1225,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                             : 'text-[#6C5E52]'
                         }`}
                       >
-                        Request Artisan Quote
+                        {t('product.requestArtisanQuote')}
                       </button>
                     </div>
 
@@ -1215,14 +1235,14 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                           <input
                             type="text"
                             required
-                            placeholder="Street Address *"
+                            placeholder={t('product.streetAddressRequired')}
                             value={shippingAddress}
                             onChange={(e) => setShippingAddress(e.target.value)}
                             className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs sm:col-span-2"
                           />
                           <input
                             type="text"
-                            placeholder="City & PIN"
+                            placeholder={t('product.cityPinPlaceholder')}
                             value={`${city} ${pincode}`}
                             onChange={(e) => {
                               const parts = e.target.value.split(' ');
@@ -1245,7 +1265,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                                     : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B]'
                                 }`}
                               >
-                                {m}
+                                {t(`common.paymentMethods.${m}`, { defaultValue: m })}
                               </button>
                             ),
                           )}
@@ -1262,7 +1282,7 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                         if (!currentUser && onRequestAuth) {
                           e.preventDefault();
                           onRequestAuth(
-                            'Sign in to submit your custom brief to an artisan',
+                            t('product.signInToSubmitBrief'),
                             (session) => {
                               void executeCommissionSubmit(session);
                             },
@@ -1274,10 +1294,10 @@ export const ProductDetailView: React.FC<ProductDetailViewProps> = ({
                       <Palette className="h-4 w-4" />
                       <span>
                         {submittingCustom
-                          ? 'Sending Brief...'
+                          ? t('product.sendingBrief')
                           : commissionMode === 'pay_now'
-                            ? `Pay ₹${estimatedCustomPrice.toLocaleString('en-IN')} & Commission`
-                            : 'Send Custom Quote Request'}
+                            ? t('product.payAndCommission', { price: estimatedCustomPrice.toLocaleString('en-IN') })
+                            : t('product.sendCustomQuoteRequest')}
                       </span>
                     </button>
                   </>

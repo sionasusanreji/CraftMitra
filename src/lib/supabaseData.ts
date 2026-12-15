@@ -36,7 +36,10 @@ export function mapArtisanRow(row: any): Artisan {
     bio: row.bio,
     galleryType: row.gallery_type || 'Rural Workshop',
     visitingHours: row.visiting_hours || 'Mon–Sat · 10:00 AM – 6:00 PM',
-    specialties: (row.specialties as CraftCategory[]) || ['Pottery'],
+    specialties:
+      Array.isArray(row.specialties) && row.specialties.length > 0
+        ? (row.specialties as CraftCategory[])
+        : ['Pottery'],
     portraitKey: row.portrait_key || 'artisan-potter',
     portraitUrl: row.portrait_url ?? undefined,
     upcyclesWaste: Boolean(row.upcycles_waste),
@@ -449,8 +452,11 @@ export async function deleteUserSavedDesign(userId: string, designId: string): P
  * Fetches only the orders placed by the current authenticated buyer.
  */
 export async function fetchBuyerOrders(buyerUserId: string): Promise<Order[]> {
-  if (!supabase || !isSupabaseConfigured || !buyerUserId) {
+  if (!supabase || !isSupabaseConfigured) {
     return SEED_ORDERS;
+  }
+  if (!buyerUserId) {
+    return [];
   }
 
   try {
@@ -460,11 +466,29 @@ export async function fetchBuyerOrders(buyerUserId: string): Promise<Order[]> {
       .eq('buyer_user_id', buyerUserId)
       .order('created_at', { ascending: false });
 
-    if (ordersErr || !ordersData) {
-      console.warn('[CraftMitra Data] Error fetching buyer orders:', ordersErr?.message);
+    if (ordersErr) {
+      console.warn('[CraftMitra Data] Error fetching buyer orders:', {
+        code: ordersErr.code,
+        message: ordersErr.message,
+        details: ordersErr.details,
+        hint: ordersErr.hint,
+      });
+
+      // If nested artisans join failed (for example missing join privilege), retry orders + order_items directly
+      if (ordersErr.code !== '42501') {
+        const { data: plainOrders, error: plainErr } = await supabase
+          .from('orders')
+          .select('*, order_items (*)')
+          .eq('buyer_user_id', buyerUserId)
+          .order('created_at', { ascending: false });
+        if (!plainErr && plainOrders) {
+          return plainOrders.map((o: any) => mapOrderRow(o, o.order_items || []));
+        }
+      }
       return [];
     }
 
+    if (!ordersData) return [];
     return ordersData.map((o: any) => mapOrderRow(o, o.order_items || []));
   } catch (err) {
     console.warn('[CraftMitra Data] Exception fetching buyer orders:', err);
@@ -630,21 +654,31 @@ export async function createOrder(
         rpcErr.message.includes('idempotency_key');
 
       if (isMissingMigration) {
+        console.warn(
+          '[CraftMitra Data] Supabase checkout schema/RPC missing or outdated:',
+          rpcErr.message,
+        );
         return {
           order: null,
-          error:
-            'Supabase checkout schema/RPC is not installed yet. Please apply supabase/schema.sql in your Supabase SQL Editor, or switch to Demo Buyer for offline testing.',
+          error: 'Checkout service is temporarily unavailable. Please try again shortly.',
         };
       }
       return { order: null, error: rpcErr.message };
     }
 
-    const persistedOrderId =
-      (rpcData && typeof rpcData === 'object' && 'order_id' in rpcData
-        ? String((rpcData as { order_id: string }).order_id)
-        : null) || orderId;
+    const rpcObj =
+      rpcData && typeof rpcData === 'object' ? (rpcData as Record<string, any>) : null;
+    if (rpcObj && rpcObj.success === false) {
+      return {
+        order: null,
+        error: String(rpcObj.error || 'Could not place order.'),
+      };
+    }
 
-    const { data: persistedRow } = await supabase
+    const persistedOrderId =
+      (rpcObj && rpcObj.order_id ? String(rpcObj.order_id) : null) || orderId;
+
+    const { data: persistedRow, error: fetchErr } = await supabase
       .from('orders')
       .select('*, order_items (*, artisans (name, workshop_name))')
       .eq('id', persistedOrderId)
@@ -664,7 +698,36 @@ export async function createOrder(
       };
     }
 
-    return { order: newOrder, error: null };
+    if (fetchErr) {
+      console.warn('[CraftMitra Data] Post-RPC order lookup error (order already created):', {
+        orderId: persistedOrderId,
+        code: fetchErr.code,
+        message: fetchErr.message,
+        details: fetchErr.details,
+        hint: fetchErr.hint,
+      });
+    }
+
+    // RPC already committed the order cleanly; return the confirmed order so cart clears & receipt shows.
+    const confirmedFallbackOrder: Order = {
+      ...newOrder,
+      id: persistedOrderId,
+      paymentStatus:
+        (rpcObj?.payment_status as Order['paymentStatus'] | undefined) || newOrder.paymentStatus,
+      paymentReference:
+        (rpcObj?.payment_reference ? String(rpcObj.payment_reference) : undefined) ||
+        newOrder.paymentReference,
+      subtotalINR:
+        rpcObj?.subtotal_inr !== undefined ? Number(rpcObj.subtotal_inr) : newOrder.subtotalINR,
+      shippingINR:
+        rpcObj?.shipping_inr !== undefined ? Number(rpcObj.shipping_inr) : newOrder.shippingINR,
+      totalINR: rpcObj?.total_inr !== undefined ? Number(rpcObj.total_inr) : newOrder.totalINR,
+    };
+
+    return {
+      order: confirmedFallbackOrder,
+      error: null,
+    };
   } catch (err) {
     return {
       order: null,
@@ -755,7 +818,12 @@ export async function fetchArtisanOrders(artisanId: string): Promise<Order[]> {
       .order('created_at', { ascending: false });
 
     if (error || !data) {
-      console.warn('[CraftMitra Data] Error fetching artisan orders:', error?.message);
+      console.warn('[CraftMitra Data] Error fetching artisan orders:', {
+        code: error?.code,
+        message: error?.message,
+        details: error?.details,
+        hint: error?.hint,
+      });
       return [];
     }
 
@@ -853,8 +921,11 @@ export async function updateOrderStatus(
  * Fetches custom 3D design requests submitted by the logged-in buyer.
  */
 export async function fetchBuyerCustomRequests(buyerUserId: string): Promise<CustomOrderRequest[]> {
-  if (!supabase || !isSupabaseConfigured || !buyerUserId) {
+  if (!supabase || !isSupabaseConfigured) {
     return SEED_CUSTOM_REQUESTS;
+  }
+  if (!buyerUserId) {
+    return [];
   }
 
   try {
@@ -864,9 +935,13 @@ export async function fetchBuyerCustomRequests(buyerUserId: string): Promise<Cus
       .eq('buyer_user_id', buyerUserId)
       .order('created_at', { ascending: false });
 
-    if (error || !data) return [];
+    if (error || !data) {
+      console.warn('[CraftMitra Data] Error fetching buyer custom requests:', error?.message);
+      return [];
+    }
     return data.map(mapCustomRequestRow);
-  } catch {
+  } catch (err) {
+    console.warn('[CraftMitra Data] Exception fetching buyer custom requests:', err);
     return [];
   }
 }
@@ -904,11 +979,14 @@ export async function fetchArtisanCustomRequests(artisanId: string): Promise<Cus
 }
 
 /**
- * Creates a custom 3D commission request (and optionally creates an immediate order).
+ * Creates a custom 3D commission request first, then (if requested) creates the
+ * linked order via `create_order_with_items` so price validation and request linking
+ * are atomic in PostgreSQL.
  */
 export async function createCustomOrderRequest(
   payload: Partial<CustomOrderRequest> & {
     createOrderNow?: boolean;
+    idempotencyKey?: string;
     buyerPhone?: string;
     shippingAddress?: string;
     city?: string;
@@ -916,49 +994,32 @@ export async function createCustomOrderRequest(
     paymentMethod?: Order['paymentMethod'];
   },
   buyerUserId?: string,
-): Promise<{ customRequest: CustomOrderRequest | null; orderId?: string; error: string | null }> {
-  if (!payload.buyerName || !payload.title || !payload.artisanId || !payload.threeDConfig) {
+): Promise<{
+  customRequest: CustomOrderRequest | null;
+  order?: Order | null;
+  orderId?: string;
+  error: string | null;
+}> {
+  if (!payload.buyerName?.trim() || !payload.title?.trim() || !payload.artisanId || !payload.threeDConfig) {
     return {
       customRequest: null,
+      order: null,
       error: 'Buyer name, title, artisan, and 3D specification are required.',
     };
   }
 
-  const requestId = `REQ-2026-${Math.floor(100 + Math.random() * 899)}`;
-  let linkedOrderId: string | undefined;
-
-  // If immediate checkout is requested:
-  if (payload.createOrderNow && payload.shippingAddress) {
-    const price = Math.max(500, Number(payload.estimatedPriceINR) || 3800);
-    const orderRes = await createOrder(
-      {
-        buyerName: payload.buyerName,
-        buyerEmail: payload.buyerEmail,
-        buyerPhone: payload.buyerPhone,
-        shippingAddress: payload.shippingAddress,
-        city: payload.city,
-        pincode: payload.pincode,
-        paymentMethod: payload.paymentMethod || 'UPI',
-        items: [
-          {
-            productId: requestId,
-            title: `Custom 3D: ${payload.title.trim()}`,
-            priceINR: price,
-            quantity: 1,
-            artisanId: payload.artisanId,
-            customNote: payload.customNotes || payload.prompt,
-            threeDConfig: payload.threeDConfig,
-          },
-        ],
-        isCustomOrder: true,
-      },
-      buyerUserId,
-    );
-
-    if (orderRes.order) {
-      linkedOrderId = orderRes.order.id;
-    }
+  if (payload.createOrderNow && !payload.shippingAddress?.trim()) {
+    return {
+      customRequest: null,
+      order: null,
+      error: 'Delivery street address is required to commission and pay now.',
+    };
   }
+
+  const safeEstimatedPrice = Math.max(500, Number(payload.estimatedPriceINR) || 3800);
+  const requestId = payload.id?.startsWith('REQ-')
+    ? payload.id
+    : `REQ-2026-${Date.now().toString(36).toUpperCase().slice(-4)}${Math.floor(100 + Math.random() * 899)}`;
 
   const customReq: CustomOrderRequest = {
     id: requestId,
@@ -971,43 +1032,224 @@ export async function createCustomOrderRequest(
     prompt: payload.prompt || '',
     customNotes: payload.customNotes || '',
     dimensionsText: payload.dimensionsText || '24 cm H × 16 cm Ø',
-    estimatedPriceINR: Number(payload.estimatedPriceINR) || 3800,
+    estimatedPriceINR: safeEstimatedPrice,
     threeDConfig: payload.threeDConfig,
-    status: linkedOrderId ? 'In Crafting' : 'Requested',
-    linkedOrderId,
+    status: 'Requested',
   };
 
+  // Demo / unconfigured local fallback
   if (!supabase || !isSupabaseConfigured) {
-    return { customRequest: customReq, orderId: linkedOrderId, error: null };
+    let createdOrder: Order | null = null;
+    let linkedOrderId: string | undefined;
+
+    if (payload.createOrderNow && payload.shippingAddress?.trim()) {
+      const orderRes = await createOrder(
+        {
+          buyerName: customReq.buyerName,
+          buyerEmail: customReq.buyerEmail,
+          buyerPhone: payload.buyerPhone,
+          shippingAddress: payload.shippingAddress,
+          city: payload.city,
+          pincode: payload.pincode,
+          paymentMethod: payload.paymentMethod || 'UPI',
+          idempotencyKey: payload.idempotencyKey || `custom-${requestId}`,
+          items: [
+            {
+              productId: requestId,
+              title: `Custom 3D: ${customReq.title}`,
+              priceINR: safeEstimatedPrice,
+              quantity: 1,
+              artisanId: customReq.artisanId,
+              customNote: payload.customNotes || payload.prompt,
+              threeDConfig: payload.threeDConfig,
+            },
+          ],
+          isCustomOrder: true,
+        },
+        buyerUserId,
+      );
+
+      if (orderRes.error || !orderRes.order) {
+        return {
+          customRequest: null,
+          order: null,
+          error: orderRes.error || 'Could not create simulated custom order.',
+        };
+      }
+      createdOrder = orderRes.order;
+      linkedOrderId = orderRes.order.id;
+      customReq.status = 'In Crafting';
+      customReq.linkedOrderId = linkedOrderId;
+    }
+
+    return {
+      customRequest: customReq,
+      order: createdOrder,
+      orderId: linkedOrderId,
+      error: null,
+    };
   }
 
   try {
-    const { error: reqErr } = await supabase.from('custom_order_requests').insert({
-      id: requestId,
-      buyer_user_id: buyerUserId || null,
-      artisan_id: customReq.artisanId,
-      linked_order_id: linkedOrderId || null,
-      buyer_name: customReq.buyerName,
-      buyer_email: customReq.buyerEmail,
-      title: customReq.title,
-      category: customReq.category,
-      prompt: customReq.prompt,
-      custom_notes: customReq.customNotes,
-      dimensions_text: customReq.dimensionsText,
-      estimated_price_inr: customReq.estimatedPriceINR,
-      three_d_config: customReq.threeDConfig,
-      status: customReq.status,
-    });
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabase.auth.getUser();
 
-    if (reqErr) {
-      console.warn('[CraftMitra Data] Error inserting custom request:', reqErr.message);
-      return { customRequest: null, error: reqErr.message };
+    if (authErr || !user) {
+      return {
+        customRequest: null,
+        order: null,
+        error: 'Please sign in to submit a custom commission request.',
+      };
     }
 
-    return { customRequest: customReq, orderId: linkedOrderId, error: null };
+    const effectiveBuyerId = user.id;
+
+    // Pre-check own-studio guard before persisting a payable custom request
+    if (payload.createOrderNow) {
+      const { data: ownWorkshop } = await supabase
+        .from('artisans')
+        .select('id')
+        .eq('id', customReq.artisanId)
+        .eq('owner_user_id', effectiveBuyerId)
+        .maybeSingle();
+
+      if (ownWorkshop?.id) {
+        return {
+          customRequest: null,
+          order: null,
+          error: 'You cannot commission a paid order from your own artisan studio.',
+        };
+      }
+    }
+
+    // Step 1: Persist (or reuse unlinked retry of) the custom_order_requests row first as 'Requested'
+    let savedCustomReq: CustomOrderRequest | null = null;
+    if (payload.id?.startsWith('REQ-')) {
+      const { data: existingReq } = await supabase
+        .from('custom_order_requests')
+        .select('*')
+        .eq('id', requestId)
+        .eq('buyer_user_id', effectiveBuyerId)
+        .maybeSingle();
+
+      if (existingReq) {
+        if (existingReq.linked_order_id) {
+          return {
+            customRequest: mapCustomRequestRow(existingReq),
+            order: null,
+            orderId: existingReq.linked_order_id,
+            error: null,
+          };
+        }
+        savedCustomReq = mapCustomRequestRow(existingReq);
+      }
+    }
+
+    if (!savedCustomReq) {
+      const { data: insertedRow, error: reqErr } = await supabase
+        .from('custom_order_requests')
+        .insert({
+          id: requestId,
+          buyer_user_id: effectiveBuyerId,
+          artisan_id: customReq.artisanId,
+          linked_order_id: null,
+          buyer_name: customReq.buyerName,
+          buyer_email: customReq.buyerEmail,
+          title: customReq.title,
+          category: customReq.category,
+          prompt: customReq.prompt,
+          custom_notes: customReq.customNotes,
+          dimensions_text: customReq.dimensionsText,
+          estimated_price_inr: customReq.estimatedPriceINR,
+          three_d_config: customReq.threeDConfig,
+          status: 'Requested',
+        })
+        .select()
+        .maybeSingle();
+
+      if (reqErr) {
+        console.warn('[CraftMitra Data] Error inserting custom request:', reqErr.message);
+        return { customRequest: null, order: null, error: reqErr.message };
+      }
+
+      if (!insertedRow) {
+        return {
+          customRequest: null,
+          order: null,
+          error: 'Could not verify the saved custom design request. Please check your Custom Requests before retrying.',
+        };
+      }
+
+      savedCustomReq = mapCustomRequestRow(insertedRow);
+    }
+
+    if (!payload.createOrderNow) {
+      return { customRequest: savedCustomReq, order: null, error: null };
+    }
+
+    // Step 2: Create the order via create_order_with_items RPC, which locks the REQ-* row,
+    // reads the persisted DB price, and atomically updates linked_order_id + status = 'In Crafting'.
+    const orderRes = await createOrder(
+      {
+        buyerName: savedCustomReq.buyerName,
+        buyerEmail: savedCustomReq.buyerEmail,
+        buyerPhone: payload.buyerPhone,
+        shippingAddress: payload.shippingAddress,
+        city: payload.city,
+        pincode: payload.pincode,
+        paymentMethod: payload.paymentMethod || 'UPI',
+        idempotencyKey: payload.idempotencyKey || `custom-${savedCustomReq.id}`,
+        items: [
+          {
+            productId: savedCustomReq.id,
+            title: `Custom 3D: ${savedCustomReq.title}`,
+            priceINR: savedCustomReq.estimatedPriceINR,
+            quantity: 1,
+            artisanId: savedCustomReq.artisanId,
+            customNote: payload.customNotes || payload.prompt,
+            threeDConfig: payload.threeDConfig,
+          },
+        ],
+        isCustomOrder: true,
+      },
+      effectiveBuyerId,
+    );
+
+    if (orderRes.error || !orderRes.order) {
+      return {
+        customRequest: savedCustomReq,
+        order: null,
+        error: `Custom design request (${savedCustomReq.id}) was saved, but checkout failed: ${orderRes.error || 'Could not place order.'}`,
+      };
+    }
+
+    // Step 3: Read back the atomically updated custom request row
+    const { data: updatedReqRow } = await supabase
+      .from('custom_order_requests')
+      .select('*')
+      .eq('id', savedCustomReq.id)
+      .maybeSingle();
+
+    const finalCustomReq: CustomOrderRequest = updatedReqRow
+      ? mapCustomRequestRow(updatedReqRow)
+      : {
+          ...savedCustomReq,
+          linkedOrderId: orderRes.order.id,
+          status: 'In Crafting',
+        };
+
+    return {
+      customRequest: finalCustomReq,
+      order: orderRes.order,
+      orderId: orderRes.order.id,
+      error: null,
+    };
   } catch (err) {
     return {
       customRequest: null,
+      order: null,
       error: err instanceof Error ? err.message : 'Failed to create custom commission.',
     };
   }
@@ -1040,7 +1282,7 @@ export async function updateCustomRequestStatus(
     };
     if (status) payload.status = status;
     if (estimatedPriceINR !== undefined) {
-      payload.estimated_price_inr = Math.max(0, Number(estimatedPriceINR));
+      payload.estimated_price_inr = Math.max(500, Number(estimatedPriceINR));
     }
 
     const { data, error } = await supabase
@@ -1087,14 +1329,25 @@ export async function fetchArtisanByOwner(ownerUserId: string): Promise<Artisan 
       .from('artisans')
       .select('*')
       .eq('owner_user_id', ownerUserId)
-      .maybeSingle();
+      .order('created_at', { ascending: false })
+      .limit(1);
 
-    if (error || !data) {
+    if (error) {
+      console.warn('[CraftMitra Data] fetchArtisanByOwner failed:', {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+      });
       return null;
     }
 
-    return mapArtisanRow(data);
-  } catch {
+    if (!data || data.length === 0) {
+      return null;
+    }
+
+    return mapArtisanRow(data[0]);
+  } catch (err) {
+    console.warn('[CraftMitra Data] fetchArtisanByOwner exception:', err);
     return null;
   }
 }
@@ -1323,6 +1576,66 @@ export async function updateArtisanProduct(
     return {
       product: null,
       error: err instanceof Error ? err.message : 'Failed to update craft listing.',
+    };
+  }
+}
+
+/**
+ * Safely removes a product listing from active storefront & marketplace visibility
+ * by setting `is_active = false` for the authenticated owner's workshop,
+ * preserving historical `orders`, `order_items`, and `custom_order_requests`.
+ */
+export async function deleteArtisanProduct(
+  productId: string,
+  artisanId?: string,
+): Promise<{ deleted: boolean; error: string | null }> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { deleted: false, error: 'Supabase is not configured.' };
+  }
+
+  try {
+    const authCheck = await verifyAuthenticatedArtisanOwnership(artisanId);
+    if (!authCheck.artisanId) {
+      return {
+        deleted: false,
+        error: authCheck.error || 'Unauthorized: Cannot delete this listing.',
+      };
+    }
+
+    const { data, error } = await supabase
+      .from('products')
+      .update({
+        is_active: false,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', productId)
+      .eq('artisan_id', authCheck.artisanId)
+      .select('id')
+      .maybeSingle();
+
+    if (error) {
+      console.error('[CraftMitra Data] Error archiving product:', {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      });
+      const codePrefix = error.code ? `[${error.code}] ` : '';
+      return { deleted: false, error: `${codePrefix}${error.message}` };
+    }
+
+    if (!data) {
+      return {
+        deleted: false,
+        error: 'Product not found or you do not have permission to delete this listing.',
+      };
+    }
+
+    return { deleted: true, error: null };
+  } catch (err) {
+    return {
+      deleted: false,
+      error: err instanceof Error ? err.message : 'Failed to delete craft listing.',
     };
   }
 }

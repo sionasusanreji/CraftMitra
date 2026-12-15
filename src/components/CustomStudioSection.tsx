@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ImagePlus, Loader2, Palette, Sliders, Sparkles } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { Craft3DViewer } from './Craft3DViewer';
 import type {
   AIDesignResponse,
@@ -55,6 +56,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
   onSubmitCustomOrder,
   onNavigateOrders,
 }) => {
+  const { t } = useTranslation();
   const [prompt, setPrompt] = useState(
     'Tall Jaipur cobalt and ivory floral vase with a burnished brass rim for a sunlit entryway console',
   );
@@ -151,15 +153,16 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
     }
   };
 
-  const computedDimensions = `${Math.round(22 * config.heightScale)} cm H × ${Math.round(
-    16 * config.widthScale,
-  )} cm Ø`;
+  const computedDimensions = t('common.dimensionsCmFormat', {
+    h: Math.round(22 * config.heightScale),
+    w: Math.round(16 * config.widthScale),
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
     if (!buyerName.trim() || (checkoutMode === 'pay_now' && !shippingAddress.trim())) {
-      setSubmitError('Please fill in your name and delivery address to commission this piece.');
+      setSubmitError(t('product.customValidationRequired'));
       return;
     }
     setSubmitting(true);
@@ -184,11 +187,11 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
       });
       setSubmitSuccess(
         result.orderId
-          ? `Commission confirmed and paid (${result.orderId}). Sent directly to workshop.`
-          : 'Custom quote request sent directly to the artisan studio.',
+          ? t('product.commissionConfirmedPaid', { orderId: result.orderId })
+          : t('product.customQuoteSentStudio'),
       );
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Submission failed.');
+      setSubmitError(err instanceof Error ? err.message : t('product.submitFailedError'));
     } finally {
       setSubmitting(false);
     }
@@ -200,29 +203,29 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
         {/* Left: AI Prompt + 3D Configurator Controls */}
         <div className="space-y-6 rounded-xl border border-[#DFD3BF] bg-white p-6 lg:col-span-5">
           <div>
-            <p className="text-xs font-medium text-[#8B5E3C]">Co-Create With an Indian Master Artisan</p>
+            <p className="text-xs font-medium text-[#8B5E3C]">{t('product.coCreateWithMaster')}</p>
             <h3 className="mt-1 font-display text-xl font-semibold text-[#3E342B]">
-              AI Concept & Customizer
+              {t('product.customizerHeading')}
             </h3>
           </div>
 
           <div className="space-y-3 border-b border-[#E9DDC8] pb-5">
             <label htmlFor="ai-custom-prompt" className="block text-xs font-semibold text-[#3E342B]">
-              Describe Your Idea or Upload Reference Sketch
+              {t('product.describeCustomPromptLabel')}
             </label>
             <textarea
               id="ai-custom-prompt"
               rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Describe colors, motifs, room aesthetic, or upcycled material preference..."
+              placeholder={t('product.describeColorsMotifs')}
               className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
             />
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label htmlFor="custom-category" className="block text-xs text-[#6C5E52]">
-                  Craft Category
+                  {t('product.craftCategoryLabel')}
                 </label>
                 <select
                   id="custom-category"
@@ -230,17 +233,17 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   onChange={(e) => setCategory(e.target.value as CraftCategory)}
                   className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-2 text-xs font-medium text-[#3E342B]"
                 >
-                  <option value="Pottery">Pottery</option>
-                  <option value="Wood & Brass">Wood & Brass</option>
-                  <option value="Paintings & Drawings">Paintings & Drawings</option>
-                  <option value="Textiles">Textiles</option>
-                  <option value="Trash into Art">Trash into Art</option>
-                  <option value="Gifts">Gifts</option>
+                  <option value="Pottery">{t('common.categories.Pottery')}</option>
+                  <option value="Wood & Brass">{t('common.categories.Wood & Brass')}</option>
+                  <option value="Paintings & Drawings">{t('common.categories.Paintings')}</option>
+                  <option value="Textiles">{t('common.categories.Textiles')}</option>
+                  <option value="Trash into Art">{t('common.categories.Trash into Art')}</option>
+                  <option value="Gifts">{t('common.categories.Gifts')}</option>
                 </select>
               </div>
               <div>
                 <label htmlFor="custom-material-pref" className="block text-xs text-[#6C5E52]">
-                  Preferred Material
+                  {t('product.materialLabel')}
                 </label>
                 <input
                   id="custom-material-pref"
@@ -255,7 +258,9 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-medium text-[#3E342B] hover:bg-[#E9DDC8]">
                 <ImagePlus className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                <span>{refImage ? 'Change Reference Image' : 'Add Reference Image'}</span>
+                <span>
+                  {refImage ? t('product.referenceAttached') : t('product.uploadInspirationPhoto')}
+                </span>
                 <input
                   type="file"
                   accept="image/*"
@@ -273,12 +278,12 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                 {aiLoading ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Designing 3D Concept...</span>
+                    <span>{t('product.designing3dConcept')}</span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-3.5 w-3.5" />
-                    <span>Generate AI Concept</span>
+                    <span>{t('product.generateAiConcept')}</span>
                   </>
                 )}
               </button>
@@ -288,16 +293,18 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
               <div className="flex items-center gap-3 rounded-lg bg-[#E9DDC8] p-2">
                 <img
                   src={refImage.preview}
-                  alt="Custom reference"
+                  alt={t('product.referenceImageAttached')}
                   className="h-12 w-12 rounded object-cover"
                 />
-                <span className="flex-1 text-xs text-[#6C5E52]">Reference image attached</span>
+                <span className="flex-1 text-xs text-[#6C5E52]">
+                  {t('product.referenceImageAttached')}
+                </span>
                 <button
                   type="button"
                   onClick={() => setRefImage(null)}
                   className="text-xs font-medium text-[#3E342B] underline"
                 >
-                  Remove
+                  {t('common.clear')}
                 </button>
               </div>
             )}
@@ -322,27 +329,27 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
           <div className="space-y-4">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#3E342B]">
               <Sliders className="h-3.5 w-3.5 text-[#8B5E3C]" />
-              <span>Fine-Tune 3D Form, Material & Palette</span>
+              <span>{t('product.fineTuneFormMaterialPalette')}</span>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="block text-[11px] text-[#6C5E52]">Form</label>
+                <label className="block text-[11px] text-[#6C5E52]">{t('product.formLabel')}</label>
                 <select
                   value={config.shape}
                   onChange={(e) => setConfig({ ...config, shape: e.target.value as ThreeDShape })}
                   className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                 >
-                  <option value="vase">Vase / Urn</option>
-                  <option value="lamp">Luminaire</option>
-                  <option value="bowl">Turned Bowl</option>
-                  <option value="sculpture">Sculpture</option>
-                  <option value="plate">Medallion</option>
+                  <option value="vase">{t('product.studioShapes.vase')}</option>
+                  <option value="lamp">{t('product.studioShapes.lamp')}</option>
+                  <option value="bowl">{t('product.studioShapes.bowl')}</option>
+                  <option value="sculpture">{t('product.studioShapes.sculpture')}</option>
+                  <option value="plate">{t('product.studioShapes.plate')}</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-[11px] text-[#6C5E52]">Material</label>
+                <label className="block text-[11px] text-[#6C5E52]">{t('product.materialLabel')}</label>
                 <select
                   value={config.materialType}
                   onChange={(e) =>
@@ -350,16 +357,16 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   }
                   className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                 >
-                  <option value="ceramic">Blue Ceramic</option>
-                  <option value="brass">Dhokra Brass</option>
-                  <option value="wood">Lacquer Wood</option>
-                  <option value="recycled_glass">Sea-Glass</option>
-                  <option value="terracotta">Terracotta</option>
+                  <option value="ceramic">{t('product.studioMaterials.ceramic')}</option>
+                  <option value="brass">{t('product.studioMaterials.brass')}</option>
+                  <option value="wood">{t('product.studioMaterials.wood')}</option>
+                  <option value="recycled_glass">{t('product.studioMaterials.recycled_glass')}</option>
+                  <option value="terracotta">{t('product.studioMaterials.terracotta')}</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-[11px] text-[#6C5E52]">Motif</label>
+                <label className="block text-[11px] text-[#6C5E52]">{t('product.motifLabel')}</label>
                 <select
                   value={config.patternMotif}
                   onChange={(e) =>
@@ -367,17 +374,17 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   }
                   className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2 py-1.5 text-xs"
                 >
-                  <option value="floral">Jaipur Floral</option>
-                  <option value="geometric">Ajrakh Star</option>
-                  <option value="tribal">Bastar Tribal</option>
-                  <option value="wave">Coastal Wave</option>
+                  <option value="floral">{t('product.studioMotifs.floral')}</option>
+                  <option value="geometric">{t('product.studioMotifs.geometric')}</option>
+                  <option value="tribal">{t('product.studioMotifs.tribal')}</option>
+                  <option value="wave">{t('product.studioMotifs.wave')}</option>
                 </select>
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-3">
               <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                <span>Body</span>
+                <span>{t('product.bodyColorLabel')}</span>
                 <input
                   type="color"
                   value={config.primaryHex}
@@ -386,7 +393,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                 />
               </label>
               <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                <span>Motif</span>
+                <span>{t('product.motifLabel')}</span>
                 <input
                   type="color"
                   value={config.secondaryHex}
@@ -395,7 +402,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                 />
               </label>
               <label className="flex items-center justify-between rounded-lg border border-[#DFD3BF] px-2.5 py-1.5 text-xs">
-                <span>Trim</span>
+                <span>{t('product.trimLabel')}</span>
                 <input
                   type="color"
                   value={config.accentHex}
@@ -408,8 +415,10 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <div className="flex justify-between text-[11px] text-[#6C5E52]">
-                  <span>Height Scale</span>
-                  <span className="font-mono tabular-nums">{Math.round(22 * config.heightScale)} cm</span>
+                  <span>{t('product.heightLabel')}</span>
+                  <span className="font-mono tabular-nums">
+                    {Math.round(22 * config.heightScale)} {t('common.cmUnit')}
+                  </span>
                 </div>
                 <input
                   type="range"
@@ -425,8 +434,10 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
               </div>
               <div>
                 <div className="flex justify-between text-[11px] text-[#6C5E52]">
-                  <span>Width Scale</span>
-                  <span className="font-mono tabular-nums">{Math.round(16 * config.widthScale)} cm</span>
+                  <span>{t('product.widthLabel')}</span>
+                  <span className="font-mono tabular-nums">
+                    {Math.round(16 * config.widthScale)} {t('common.cmUnit')}
+                  </span>
                 </div>
                 <input
                   type="range"
@@ -455,14 +466,14 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E9DDC8] pb-4">
               <div>
                 <p className="text-xs text-[#6C5E52]">
-                  Dimensions: <span className="font-mono">{computedDimensions}</span>
+                  {t('product.customSizeHeader', { dims: computedDimensions })}
                 </p>
                 <h4 className="font-display text-lg font-semibold text-[#3E342B]">
-                  Commission This Custom Piece
+                  {t('product.sendCustomBriefHeading')}
                 </h4>
               </div>
               <div className="text-right">
-                <p className="text-xs text-[#6C5E52]">Direct Artisan Estimate</p>
+                <p className="text-xs text-[#6C5E52]">{t('product.directArtisanEstimate')}</p>
                 <p className="font-mono text-xl font-semibold tabular-nums text-[#3E342B]">
                   ₹{estimatedPriceINR.toLocaleString('en-IN')}
                 </p>
@@ -481,14 +492,14 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                         onClick={onNavigateOrders}
                         className="rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#744C2F]"
                       >
-                        Track in My Orders
+                        {t('product.openOrderTrackingArrow')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setSubmitSuccess(null)}
                         className="rounded-lg border border-[#DFD3BF] bg-white px-4 py-2 text-xs font-medium text-[#3E342B]"
                       >
-                        Create Another Design
+                        {t('common.back')}
                       </button>
                     </div>
                   </div>
@@ -498,7 +509,9 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
               <div className="mt-4 space-y-4">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-[#6C5E52]">Piece Title</label>
+                    <label className="block text-xs font-medium text-[#6C5E52]">
+                      {t('product.pieceTitleLabel')}
+                    </label>
                     <input
                       type="text"
                       value={designTitle}
@@ -508,7 +521,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-[#6C5E52]">
-                      Assigned Artisan Workshop
+                      {t('product.craftCategoryLabel')}
                     </label>
                     <select
                       value={selectedArtisanId}
@@ -526,13 +539,13 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-[#6C5E52]">
-                    Personalization & Inscription Brief
+                    {t('product.personalizationNoteLabel')}
                   </label>
                   <input
                     type="text"
                     value={customNotes}
                     onChange={(e) => setCustomNotes(e.target.value)}
-                    placeholder="Specific border pattern, matte vs gloss glaze, gift engraving..."
+                    placeholder={t('product.specificBorderPlaceholder')}
                     className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm text-[#3E342B]"
                   />
                 </div>
@@ -541,21 +554,21 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   <input
                     type="text"
                     required
-                    placeholder="Your Full Name *"
+                    placeholder={t('product.yourFullNameRequired')}
                     value={buyerName}
                     onChange={(e) => setBuyerName(e.target.value)}
                     className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm"
                   />
                   <input
                     type="email"
-                    placeholder="Email Address"
+                    placeholder={t('product.emailPlaceholder')}
                     value={buyerEmail}
                     onChange={(e) => setBuyerEmail(e.target.value)}
                     className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm"
                   />
                   <input
                     type="tel"
-                    placeholder="Phone (+91)"
+                    placeholder={t('product.phonePlaceholder')}
                     value={buyerPhone}
                     onChange={(e) => setBuyerPhone(e.target.value)}
                     className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm"
@@ -572,7 +585,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                         : 'text-[#6C5E52]'
                     }`}
                   >
-                    Commission & Pay Now (Starts Crafting Immediately)
+                    {t('product.commissionPayNow')}
                   </button>
                   <button
                     type="button"
@@ -583,7 +596,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                         : 'text-[#6C5E52]'
                     }`}
                   >
-                    Request Artisan Quote First
+                    {t('product.requestArtisanQuote')}
                   </button>
                 </div>
 
@@ -592,7 +605,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                     <input
                       type="text"
                       required
-                      placeholder="Delivery Street Address *"
+                      placeholder={t('product.deliveryStreetRequired')}
                       value={shippingAddress}
                       onChange={(e) => setShippingAddress(e.target.value)}
                       className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm sm:col-span-2"
@@ -600,14 +613,14 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                     <div className="grid grid-cols-2 gap-2">
                       <input
                         type="text"
-                        placeholder="City"
+                        placeholder={t('product.cityPlaceholder')}
                         value={city}
                         onChange={(e) => setCity(e.target.value)}
                         className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-2 text-sm"
                       />
                       <input
                         type="text"
-                        placeholder="PIN"
+                        placeholder={t('product.pinPlaceholder')}
                         value={pincode}
                         onChange={(e) => setPincode(e.target.value)}
                         className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-2 text-sm font-mono"
@@ -627,7 +640,7 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                                   : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B]'
                               }`}
                             >
-                              {method}
+                              {t(`common.paymentMethods.${method}`, { defaultValue: method })}
                             </button>
                           ),
                         )}
@@ -648,10 +661,12 @@ export const CustomStudioSection: React.FC<CustomStudioSectionProps> = ({
                   <Palette className="h-4 w-4" />
                   <span>
                     {submitting
-                      ? 'Sending Blueprint to Workshop...'
+                      ? t('product.sendingBrief')
                       : checkoutMode === 'pay_now'
-                        ? `Pay ₹${estimatedPriceINR.toLocaleString('en-IN')} & Start Custom Order`
-                        : 'Send 3D Blueprint & Request Artisan Quote'}
+                        ? t('product.payAndCommission', {
+                            price: estimatedPriceINR.toLocaleString('en-IN'),
+                          })
+                        : t('product.sendCustomQuoteRequest')}
                   </span>
                 </button>
               </div>

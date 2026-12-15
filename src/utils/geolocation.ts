@@ -36,11 +36,16 @@ export function getDistanceKm(
   return Math.round(R * c * 10) / 10;
 }
 
-export function formatDistanceKm(km: number): string {
-  if (km < 100) {
-    return `${km.toFixed(1)} km away`;
+export function formatDistanceKm(
+  km: number,
+  formatAway?: (distance: string) => string,
+): string {
+  const formatted =
+    km < 100 ? km.toFixed(1) : Math.round(km).toLocaleString('en-IN');
+  if (formatAway) {
+    return formatAway(formatted);
   }
-  return `${Math.round(km).toLocaleString('en-IN')} km away`;
+  return `${formatted} km away`;
 }
 
 export function locationFromCity(cityKey: string): UserLocation {
@@ -60,12 +65,19 @@ export function locationFromCity(cityKey: string): UserLocation {
  */
 export function requestUserLocation(
   fallbackLocation: UserLocation,
-): Promise<{ location: UserLocation; notice: string | null }> {
+): Promise<{
+  location: UserLocation;
+  notice: string | null;
+  noticeKey?: string;
+  noticeParams?: Record<string, string>;
+}> {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       resolve({
         location: { ...fallbackLocation, isGpsActive: false },
         notice: `Browser GPS unavailable — showing distances from ${fallbackLocation.city}.`,
+        noticeKey: 'directory.gpsNoticeUnavailable',
+        noticeParams: { city: fallbackLocation.city },
       });
       return;
     }
@@ -92,6 +104,11 @@ export function requestUserLocation(
         resolve({
           location: { ...fallbackLocation, isGpsActive: false },
           notice: `${reason} — showing distances from ${fallbackLocation.city}.`,
+          noticeKey:
+            err.code === err.PERMISSION_DENIED
+              ? 'directory.gpsNoticeDenied'
+              : 'directory.gpsNoticeUnavailable',
+          noticeParams: { city: fallbackLocation.city },
         });
       },
       { timeout: 8000, enableHighAccuracy: false, maximumAge: 60000 },

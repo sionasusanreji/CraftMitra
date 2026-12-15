@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpDown, Camera, CheckCircle2, ChevronDown, Heart, LayoutDashboard, Loader2, LogIn, LogOut, MapPin, Menu, Package, Recycle, Search, ShoppingBag, Sparkles, Store, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { ArrowUpDown, Camera, CheckCircle2, ChevronDown, Heart, LayoutDashboard, Loader2, LogIn, LogOut, MapPin, Menu, Mic, MicOff, Package, Recycle, Search, ShoppingBag, Sparkles, Store, X } from 'lucide-react';
 import { ArtisanDashboardView } from './components/ArtisanDashboardView';
 import { ArtisanDirectoryView } from './components/ArtisanDirectoryView';
 import { ArtisanProfileView } from './components/ArtisanProfileView';
@@ -8,12 +9,19 @@ import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
 import { CatalogView, type CatalogCategoryFilter } from './components/CatalogView';
 import { CraftArtwork } from './components/CraftArtwork';
 import { CustomStudioScratchView } from './components/CustomStudioScratchView';
+import { LanguageSelector } from './components/LanguageSelector';
 import { LocalCraftMap } from './components/LocalCraftMap';
 import { LoginRegisterView } from './components/LoginRegisterView';
 import { MeetTheMakerSpotlight } from './components/MeetTheMakerSpotlight';
 import { OrderTrackingDrawer } from './components/OrderTrackingDrawer';
 import { ProductDetailView } from './components/ProductDetailView';
 import { SavedDesignsDrawer } from './components/SavedDesignsDrawer';
+import {
+  normalizeLanguageCode,
+  persistLanguagePreference,
+  readExplicitUserSavedLanguage,
+  readGuestSavedLanguage,
+} from './i18n/config';
 import {
   SEED_ARTISANS,
   SEED_CUSTOM_REQUESTS,
@@ -28,11 +36,20 @@ import {
   type UserLocation,
 } from './utils/geolocation';
 import {
+  createArtisanWorkshop,
   hydrateUserSession,
+  saveUserPreferredLanguage,
   subscribeToAuthChanges,
   supabaseSignOut,
+  updateArtisanWorkshop,
+  type ArtisanRegistrationPayload,
 } from './lib/supabaseAuth';
 import { isSupabaseConfigured } from './lib/supabase';
+import {
+  ensureCatalogTranslations,
+  getLocalizedArtisan,
+  getLocalizedProduct,
+} from './lib/contentTranslationService';
 import {
   fetchArtisans,
   fetchArtisanByOwner,
@@ -57,11 +74,15 @@ import {
   updateCustomRequestStatus,
   createArtisanProduct,
   updateArtisanProduct,
+  deleteArtisanProduct,
 } from './lib/supabaseData';
 import { computeDesignConfigKey } from './utils/designConfigKey';
+import { useVoiceSearch } from './hooks/useVoiceSearch';
 import {
   buildStudioDesignFromSearchQuery,
   evaluateNaturalCraftSearch,
+  localizeSearchCriteriaLabel,
+  localizeSearchMatchTag,
 } from './utils/naturalCraftSearch';
 import type {
   ActivePage,
@@ -76,6 +97,7 @@ import type {
   PaymentMethod,
   Product,
   SavedCustomDesign,
+  SupportedLanguage,
   ThreeDConfig,
   UserRole,
   UserSession,
@@ -100,12 +122,12 @@ const FILTER_TABS: FilterTab[] = [
   'Customizable',
 ];
 
-const AI_SEARCH_SUGGESTIONS = [
-  'Cobalt pottery',
-  'Brass under ₹5000',
-  'Upcycled under ₹2500',
-  'Madhubani lotus',
-  'Gift under ₹2000',
+const AI_SEARCH_SUGGESTIONS: Array<{ key: string; query: string }> = [
+  { key: 'cobalt', query: 'Cobalt pottery' },
+  { key: 'brass', query: 'Brass under ₹5000' },
+  { key: 'upcycled', query: 'Upcycled under ₹2500' },
+  { key: 'madhubani', query: 'Madhubani lotus' },
+  { key: 'gift', query: 'Gift under ₹2000' },
 ];
 
 function getUserStorageScope(session: UserSession): string {
@@ -260,16 +282,25 @@ function isAuthenticatedSupabaseUser(session: UserSession | null): session is Us
 }
 
 export default function App() {
+  const { t, i18n } = useTranslation();
   const [activePage, setActivePage] = useState<ActivePage>('home');
+  const activePageRef = useRef<ActivePage>('home');
+  activePageRef.current = activePage;
   const [currentUser, setCurrentUser] = useState<UserSession | null>(null);
+  const currentUserRef = useRef<UserSession | null>(null);
+  currentUserRef.current = currentUser;
+  const [authHydrating, setAuthHydrating] = useState<boolean>(isSupabaseConfigured);
+  const dataModeRef = useRef<'supabase' | 'demo'>(isSupabaseConfigured ? 'supabase' : 'demo');
+  const checkedWorkshopOwnerIdRef = useRef<string | null>(null);
 
   const [artisans, setArtisans] = useState<Artisan[]>(SEED_ARTISANS);
   const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
-  const [orders, setOrders] = useState<Order[]>(SEED_ORDERS);
-  const [customRequests, setCustomRequests] = useState<CustomOrderRequest[]>(
-    SEED_CUSTOM_REQUESTS,
+  const [orders, setOrders] = useState<Order[]>(() => (isSupabaseConfigured ? [] : SEED_ORDERS));
+  const [customRequests, setCustomRequests] = useState<CustomOrderRequest[]>(() =>
+    isSupabaseConfigured ? [] : SEED_CUSTOM_REQUESTS,
   );
   const [loadingState, setLoadingState] = useState(true);
+  const [loadingSellerWorkspace, setLoadingSellerWorkspace] = useState(false);
 
   // Filters & Smart AI Search
   const [activeFilter, setActiveFilter] = useState<FilterTab>('All');
@@ -288,7 +319,7 @@ export default function App() {
   // Selected Dynamic Entities & Drawers
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [productReturnPage, setProductReturnPage] = useState<'home' | 'catalog' | 'artisan-profile'>('home');
-  const [artisanReturnPage, setArtisanReturnPage] = useState<'home' | 'all-artisans' | 'product-detail' | 'catalog'>('home');
+  const [artisanReturnPage, setArtisanReturnPage] = useState<'home' | 'all-artisans' | 'product-detail' | 'catalog' | 'artisan-dashboard'>('home');
   const [openCustomizerOnDetail, setOpenCustomizerOnDetail] = useState(false);
   const [selectedArtisan, setSelectedArtisan] = useState<Artisan | null>(null);
   const [catalogVisibleCount, setCatalogVisibleCount] = useState(6);
@@ -343,9 +374,10 @@ export default function App() {
     setIsRequestingGps(true);
     setGeoNotice(null);
     try {
-      const { location, notice } = await requestUserLocation(userLocation);
+      const { location, notice, noticeKey, noticeParams } =
+        await requestUserLocation(userLocation);
       setUserLocation(location);
-      setGeoNotice(notice);
+      setGeoNotice(noticeKey ? t(noticeKey, noticeParams ?? {}) : notice);
     } finally {
       setIsRequestingGps(false);
     }
@@ -376,43 +408,140 @@ export default function App() {
     }, 2600);
   };
 
+  const currentLanguage: SupportedLanguage =
+    normalizeLanguageCode(i18n.resolvedLanguage || i18n.language) ?? 'en';
+
+  const [translationVersion, setTranslationVersion] = useState(0);
+
+  useEffect(() => {
+    void ensureCatalogTranslations({
+      lang: currentLanguage,
+      artisans,
+      products,
+      onUpdated: () => setTranslationVersion((v) => v + 1),
+    });
+  }, [currentLanguage, artisans, products]);
+
+  const displayArtisans = useMemo(
+    () => artisans.map((a) => getLocalizedArtisan(a, currentLanguage)),
+    [artisans, currentLanguage, translationVersion],
+  );
+
+  const displayProducts = useMemo(
+    () => products.map((p) => getLocalizedProduct(p, currentLanguage)),
+    [products, currentLanguage, translationVersion],
+  );
+
+  const displayArtisanById = useMemo(
+    () => new Map(displayArtisans.map((a) => [a.id, a])),
+    [displayArtisans],
+  );
+
+  const displayProductById = useMemo(
+    () => new Map(displayProducts.map((p) => [p.id, p])),
+    [displayProducts],
+  );
+
+  const headerVoiceSearch = useVoiceSearch({
+    language: currentLanguage,
+    onTranscript: (text) => {
+      setSearchQuery(text);
+      setAiSearchError(null);
+    },
+  });
+
+  const handleLanguageChange = (nextLang: SupportedLanguage) => {
+    void i18n.changeLanguage(nextLang);
+    const activeUser = currentUserRef.current;
+    persistLanguagePreference(nextLang, activeUser?.id ?? null);
+    if (activeUser) {
+      const nextSession = { ...activeUser, preferredLanguage: nextLang };
+      currentUserRef.current = nextSession;
+      setCurrentUser(nextSession);
+      if (isAuthenticatedSupabaseUser(activeUser)) {
+        void saveUserPreferredLanguage(nextLang);
+      }
+    }
+  };
+
+  const loadSupabaseCatalog = async () => {
+    if (!isSupabaseConfigured) return;
+    dataModeRef.current = 'supabase';
+    try {
+      const [loadedArtisans, loadedProducts] = await Promise.all([
+        fetchArtisans(),
+        fetchProducts(),
+      ]);
+      if (dataModeRef.current !== 'supabase') return;
+      setArtisans(loadedArtisans);
+      setProducts((prev) => {
+        const activeSellerArtisanId = currentUserRef.current?.hasSellerAccess
+          ? currentUserRef.current.artisanId
+          : undefined;
+        if (!activeSellerArtisanId) return loadedProducts;
+        const sellerOnlyExtras = prev.filter(
+          (p) =>
+            p.artisanId === activeSellerArtisanId &&
+            !loadedProducts.some((lp) => lp.id === p.id),
+        );
+        return [...sellerOnlyExtras, ...loadedProducts];
+      });
+    } catch {
+      // Seed data remains active if backend offline
+    }
+  };
+
+  const enterDemoDataMode = (): boolean => {
+    const wasSupabaseMode = dataModeRef.current !== 'demo';
+    dataModeRef.current = 'demo';
+    if (wasSupabaseMode) {
+      setArtisans(SEED_ARTISANS);
+      setProducts(SEED_PRODUCTS);
+      const fallbackOrders = readDemoOrdersFallback();
+      setOrders(fallbackOrders && fallbackOrders.length > 0 ? fallbackOrders : SEED_ORDERS);
+      setCustomRequests(SEED_CUSTOM_REQUESTS);
+      setSelectedProduct(null);
+      setSelectedArtisan(null);
+    }
+    return wasSupabaseMode;
+  };
+
   const refreshDemoState = async () => {
+    dataModeRef.current = 'demo';
     try {
       const res = await fetch('/api/state');
       if (res.ok) {
         const data = await res.json();
-        if (!isSupabaseConfigured) {
-          if (Array.isArray(data.artisans)) setArtisans(data.artisans);
-          if (Array.isArray(data.products)) setProducts(data.products);
-        }
+        if (dataModeRef.current !== 'demo') return;
+        setArtisans(Array.isArray(data.artisans) ? data.artisans : SEED_ARTISANS);
+        setProducts(Array.isArray(data.products) ? data.products : SEED_PRODUCTS);
         if (Array.isArray(data.orders)) {
           setOrders(data.orders);
           writeDemoOrdersFallback(data.orders);
+        } else {
+          setOrders(SEED_ORDERS);
         }
-        if (Array.isArray(data.customRequests)) {
-          setCustomRequests(data.customRequests);
-        }
+        setCustomRequests(
+          Array.isArray(data.customRequests) ? data.customRequests : SEED_CUSTOM_REQUESTS,
+        );
         return;
       }
     } catch {
       // Fallback below if Express server is offline
     }
+    if (dataModeRef.current !== 'demo') return;
+    setArtisans(SEED_ARTISANS);
+    setProducts(SEED_PRODUCTS);
     const fallbackOrders = readDemoOrdersFallback();
-    if (fallbackOrders && fallbackOrders.length > 0) {
-      setOrders(fallbackOrders);
-    }
+    setOrders(fallbackOrders && fallbackOrders.length > 0 ? fallbackOrders : SEED_ORDERS);
+    setCustomRequests(SEED_CUSTOM_REQUESTS);
   };
 
   useEffect(() => {
     const fetchState = async () => {
       try {
         if (isSupabaseConfigured) {
-          const [loadedArtisans, loadedProducts] = await Promise.all([
-            fetchArtisans(),
-            fetchProducts(),
-          ]);
-          setArtisans(loadedArtisans);
-          setProducts(loadedProducts);
+          await loadSupabaseCatalog();
         } else {
           await refreshDemoState();
         }
@@ -460,8 +589,9 @@ export default function App() {
     openCustomizer = false,
     fromPage: 'home' | 'catalog' | 'artisan-profile' = 'home',
   ) => {
+    const canonicalProduct = products.find((p) => p.id === product.id) ?? product;
     saveCurrentScroll();
-    setSelectedProduct(product);
+    setSelectedProduct(canonicalProduct);
     setProductReturnPage(fromPage);
     setOpenCustomizerOnDetail(openCustomizer);
     navigateTo('product-detail');
@@ -510,17 +640,20 @@ export default function App() {
   };
 
   const openArtisanStorefront = (artisan: Artisan) => {
+    const canonicalArtisan = artisans.find((a) => a.id === artisan.id) ?? artisan;
     saveCurrentScroll();
-    const origin: 'home' | 'all-artisans' | 'product-detail' | 'catalog' =
+    const origin: 'home' | 'all-artisans' | 'product-detail' | 'catalog' | 'artisan-dashboard' =
       activePage === 'all-artisans'
         ? 'all-artisans'
         : activePage === 'product-detail'
           ? 'product-detail'
           : activePage === 'catalog'
             ? 'catalog'
-            : 'home';
+            : activePage === 'artisan-dashboard'
+              ? 'artisan-dashboard'
+              : 'home';
     setArtisanReturnPage(origin);
-    setSelectedArtisan(artisan);
+    setSelectedArtisan(canonicalArtisan);
     navigateTo('artisan-profile');
   };
 
@@ -536,24 +669,25 @@ export default function App() {
 
   // Cart Actions (isolated per logged-in account or guest)
   const handleAddToCart = (product: Product, customNote?: string): boolean => {
-    if (isOwnStudioListing(product, currentUser)) {
-      showToast('Your Listing — cannot order from your own studio');
+    const canonicalProduct = products.find((p) => p.id === product.id) ?? product;
+    if (isOwnStudioListing(canonicalProduct, currentUser)) {
+      showToast(`${t('common.yourListing')} — ${t('common.cannotAddOwnListing')}`);
       return false;
     }
     setCart((prev) => {
-      const existing = prev.find((i) => i.product.id === product.id);
+      const existing = prev.find((i) => i.product.id === canonicalProduct.id);
       const next = existing
         ? prev.map((i) =>
-            i.product.id === product.id
+            i.product.id === canonicalProduct.id
               ? { ...i, quantity: i.quantity + 1, customNote: customNote || i.customNote }
               : i,
           )
-        : [...prev, { product, quantity: 1, customNote }];
+        : [...prev, { product: canonicalProduct, quantity: 1, customNote }];
       writeCartForUser(currentUser, next);
       if (isSupabaseConfigured && currentUser && !currentUser.id.startsWith('usr-demo-')) {
-        const item = next.find((i) => i.product.id === product.id);
+        const item = next.find((i) => i.product.id === canonicalProduct.id);
         if (item) {
-          saveUserCartItem(currentUser.id, product.id, item.quantity, item.customNote).catch(() => {});
+          saveUserCartItem(currentUser.id, canonicalProduct.id, item.quantity, item.customNote).catch(() => {});
         }
       }
       return next;
@@ -635,6 +769,8 @@ export default function App() {
   };
 
   const clearActiveSearch = () => {
+    headerVoiceSearch.stopListening();
+    headerVoiceSearch.clearError();
     setSearchQuery('');
     setSubmittedSearchQuery('');
     setSearchImage(null);
@@ -715,6 +851,40 @@ export default function App() {
   );
   const isAnySearchActive = isNaturalSearchActive || isImageAiSearchActive;
 
+  const localizedSearchMatches = useMemo(() => {
+    const q = submittedSearchQuery.trim().toLowerCase();
+    if (!q || currentLanguage === 'en' || !searchEvaluation.isZeroMatchFallback) {
+      return [];
+    }
+    const { maxPrice, minPrice } = searchEvaluation.parsed;
+    return products.filter((p) => {
+      if (maxPrice !== null && p.priceINR > maxPrice) return false;
+      if (minPrice !== null && p.priceINR < minPrice) return false;
+      const dp = displayProductById.get(p.id);
+      const dm = displayArtisanById.get(p.artisanId);
+      return Boolean(
+        dp?.title.toLowerCase().includes(q) ||
+          dp?.subtitle.toLowerCase().includes(q) ||
+          dp?.description.toLowerCase().includes(q) ||
+          dm?.name.toLowerCase().includes(q) ||
+          dm?.workshopName.toLowerCase().includes(q) ||
+          dm?.city.toLowerCase().includes(q) ||
+          dm?.craftTradition.toLowerCase().includes(q),
+      );
+    });
+  }, [
+    submittedSearchQuery,
+    currentLanguage,
+    searchEvaluation.isZeroMatchFallback,
+    searchEvaluation.parsed,
+    products,
+    displayProductById,
+    displayArtisanById,
+  ]);
+
+  const isZeroMatchFallbackEffective =
+    searchEvaluation.isZeroMatchFallback && localizedSearchMatches.length === 0;
+
   // Filtered Products
   const filteredProducts = useMemo(() => {
     let list = products;
@@ -726,9 +896,12 @@ export default function App() {
         .filter((p) => orderMap.has(p.id))
         .sort((a, b) => (orderMap.get(a.id) ?? 99) - (orderMap.get(b.id) ?? 99));
     } else if (submittedSearchQuery.trim()) {
-      list = searchEvaluation.isZeroMatchFallback
-        ? searchEvaluation.fallbackMatches
-        : searchEvaluation.exactMatches;
+      list =
+        localizedSearchMatches.length > 0
+          ? localizedSearchMatches
+          : searchEvaluation.isZeroMatchFallback
+            ? searchEvaluation.fallbackMatches
+            : searchEvaluation.exactMatches;
     }
 
     if (activeFilter === 'Paintings') {
@@ -755,6 +928,7 @@ export default function App() {
     exploreSortBy,
     submittedSearchQuery,
     searchEvaluation,
+    localizedSearchMatches,
     aiSearchResult,
   ]);
 
@@ -863,11 +1037,11 @@ export default function App() {
         clearUserCart(currentUser.id).catch(() => {});
       }
     }
-    showToast(
-      order.paymentStatus === 'COD Pending'
-        ? `Order ${order.id} confirmed (COD)`
-        : `Simulated payment successful — Order ${order.id}`,
-    );
+      showToast(
+        order.paymentStatus === 'COD Pending'
+          ? t('toasts.orderConfirmedCod', { orderId: order.id })
+          : t('toasts.simulatedPaymentSuccess', { orderId: order.id }),
+      );
     return order;
   };
 
@@ -889,41 +1063,59 @@ export default function App() {
     createOrderNow: boolean;
     paymentMethod: PaymentMethod;
   }) => {
-    // If Supabase is configured and user is signed in as a real user, and not creating instant order:
-    if (
-      isSupabaseConfigured &&
-      currentUser &&
-      !currentUser.id.startsWith('usr-demo-') &&
-      !payload.createOrderNow
-    ) {
-      try {
-        const res = await createCustomOrderRequest(
-          {
-            buyerName: payload.buyerName,
-            buyerEmail: payload.buyerEmail,
-            buyerPhone: payload.buyerPhone,
-            shippingAddress: payload.shippingAddress,
-            city: payload.city,
-            pincode: payload.pincode,
-            artisanId: payload.artisanId,
-            title: payload.title,
-            category: payload.category,
-            prompt: payload.prompt,
-            customNotes: payload.customNotes,
-            dimensionsText: payload.dimensionsText,
-            estimatedPriceINR: payload.estimatedPriceINR,
-            threeDConfig: payload.threeDConfig,
-            createOrderNow: false,
-          },
-          currentUser.id,
-        );
-        if (res.customRequest) {
-          setCustomRequests((prev) => [res.customRequest!, ...prev]);
-          return { orderId: res.orderId };
-        }
-      } catch (err) {
-        console.warn('[CraftMitra] Error submitting custom request to Supabase, falling back to server:', err);
+    const activeSupabaseUser = isAuthenticatedSupabaseUser(currentUser)
+      ? currentUser
+      : isSupabaseConfigured && !currentUser
+        ? await hydrateUserSession()
+        : null;
+
+    if (activeSupabaseUser && !activeSupabaseUser.id.startsWith('usr-demo-')) {
+      const res = await createCustomOrderRequest(
+        {
+          buyerName: payload.buyerName,
+          buyerEmail: payload.buyerEmail,
+          buyerPhone: payload.buyerPhone,
+          shippingAddress: payload.shippingAddress,
+          city: payload.city,
+          pincode: payload.pincode,
+          artisanId: payload.artisanId,
+          title: payload.title,
+          category: payload.category,
+          prompt: payload.prompt,
+          customNotes: payload.customNotes,
+          dimensionsText: payload.dimensionsText,
+          estimatedPriceINR: payload.estimatedPriceINR,
+          threeDConfig: payload.threeDConfig,
+          createOrderNow: payload.createOrderNow,
+          paymentMethod: payload.paymentMethod,
+        },
+        activeSupabaseUser.id,
+      );
+
+      if (res.customRequest) {
+        setCustomRequests((prev) => [
+          res.customRequest!,
+          ...prev.filter((r) => r.id !== res.customRequest!.id),
+        ]);
       }
+
+      if (res.order) {
+        setOrders((prev) => [
+          res.order!,
+          ...prev.filter((o) => o.id !== res.order!.id),
+        ]);
+      }
+
+      if (res.error || !res.customRequest) {
+        throw new Error(res.error || 'Custom order submission failed.');
+      }
+
+      showToast(
+        res.orderId
+          ? t('toasts.customOrderConfirmed', { orderId: res.orderId })
+          : t('toasts.customRequestSent'),
+      );
+      return { orderId: res.orderId };
     }
 
     const res = await fetch('/api/custom-requests', {
@@ -939,7 +1131,10 @@ export default function App() {
     const stateRes = await fetch('/api/state');
     if (stateRes.ok) {
       const refreshed = await stateRes.json();
-      setOrders(refreshed.orders);
+      if (Array.isArray(refreshed.orders)) {
+        setOrders(refreshed.orders);
+        writeDemoOrdersFallback(refreshed.orders);
+      }
     }
     return { orderId: data.orderId };
   };
@@ -984,7 +1179,7 @@ export default function App() {
       }
 
       setProducts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
-      showToast('Craft listing published to marketplace');
+      showToast(t('toasts.craftPublished'));
       return created;
     }
 
@@ -1031,7 +1226,7 @@ export default function App() {
       }
 
       setProducts((prev) => prev.map((p) => (p.id === id ? updated : p)));
-      showToast('Craft listing updated');
+      showToast(t('toasts.craftUpdated'));
       return;
     }
 
@@ -1046,6 +1241,39 @@ export default function App() {
     }
     const updated = (await res.json()) as Product;
     setProducts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+  };
+
+  const handleDeleteProduct = async (id: string) => {
+    if (!currentUser?.hasSellerAccess) {
+      throw new Error('Artisan seller access is required to delete crafts.');
+    }
+
+    if (!isAuthenticatedSupabaseUser(currentUser)) {
+      throw new Error('Deleting craft listings is only available in authenticated artisan accounts.');
+    }
+
+    const targetArtisanId = currentUser.artisanId;
+    if (!targetArtisanId) {
+      throw new Error('No artisan workshop is linked to your account.');
+    }
+
+    const existing = products.find((p) => p.id === id);
+    if (existing && existing.artisanId !== targetArtisanId) {
+      const msg = 'Unauthorized: You cannot delete listings belonging to another artisan.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+
+    const { deleted, error } = await deleteArtisanProduct(id, targetArtisanId);
+    if (!deleted || error) {
+      const message = error || 'Failed to delete craft listing.';
+      showToast(message);
+      throw new Error(message);
+    }
+
+    setProducts((prev) => prev.filter((p) => p.id !== id));
+    setSelectedProduct((prev) => (prev?.id === id ? null : prev));
+    showToast(t('toasts.craftDeleted'));
   };
 
   const handleUpdateOrderStatus = async (
@@ -1083,7 +1311,7 @@ export default function App() {
       }
 
       setOrders((prev) => prev.map((o) => (o.id === id ? updated : o)));
-      showToast('Order status updated');
+      showToast(t('toasts.orderStatusUpdated'));
       return;
     }
 
@@ -1136,7 +1364,7 @@ export default function App() {
       }
 
       setCustomRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
-      showToast('Custom request updated');
+      showToast(t('toasts.customRequestUpdated'));
       return;
     }
 
@@ -1224,6 +1452,11 @@ export default function App() {
     [wishlistItems, products],
   );
 
+  const displayWishlistProducts = useMemo(
+    () => wishlistProducts.map((p) => displayProductById.get(p.id) ?? p),
+    [wishlistProducts, displayProductById],
+  );
+
   const savedAndWishlistCount = wishlistProducts.length + savedDesigns.length;
 
   const openSavedAndWishlistDrawer = (preferredTab?: 'wishlist' | 'designs') => {
@@ -1242,7 +1475,7 @@ export default function App() {
   const handleToggleWishlist = (product: Product, sessionOverride?: UserSession) => {
     const activeUser = sessionOverride ?? currentUser;
     if (!activeUser) {
-      requireAuth('Sign in to save crafts to your wishlist', (session) => {
+      requireAuth(t('common.addToWishlist'), (session) => {
         handleToggleWishlist(product, session);
       });
       return;
@@ -1252,7 +1485,7 @@ export default function App() {
     const alreadySaved = existing.includes(product.id);
     if (sessionOverride && alreadySaved) {
       setWishlistItems(existing);
-      showToast('Added to Wishlist');
+      showToast(t('common.addToWishlist'));
       return;
     }
 
@@ -1261,7 +1494,7 @@ export default function App() {
       : [product.id, ...existing];
     writeUserWishlist(activeUser, nextIds);
     setWishlistItems(nextIds);
-    showToast(alreadySaved ? 'Removed from Wishlist' : 'Added to Wishlist');
+    showToast(alreadySaved ? t('common.removeFromWishlist') : t('common.addToWishlist'));
 
     if (isSupabaseConfigured && !activeUser.id.startsWith('usr-demo-')) {
       toggleUserWishlistItem(activeUser.id, product.id, !alreadySaved).catch(() => {});
@@ -1274,7 +1507,7 @@ export default function App() {
     const nextIds = existing.filter((id) => id !== productId);
     writeUserWishlist(currentUser, nextIds);
     setWishlistItems(nextIds);
-    showToast('Removed from Wishlist');
+    showToast(t('common.removeFromWishlist'));
 
     if (isSupabaseConfigured && !currentUser.id.startsWith('usr-demo-')) {
       toggleUserWishlistItem(currentUser.id, productId, false).catch(() => {});
@@ -1292,7 +1525,7 @@ export default function App() {
         toggleUserWishlistItem(currentUser.id, product.id, false).catch(() => {});
       }
     }
-    showToast('Moved to Cart');
+    showToast(t('saved.moveToCart'));
   };
 
   const handleSaveCustomDesign = (
@@ -1301,7 +1534,7 @@ export default function App() {
   ) => {
     const activeUser = sessionOverride ?? currentUser;
     if (!activeUser) {
-      requireAuth('Sign in to save your custom craft design', (session) => {
+      requireAuth(t('product.signInToSaveDesign'), (session) => {
         handleSaveCustomDesign(design, session);
       });
       return;
@@ -1315,7 +1548,7 @@ export default function App() {
       const next = existing.filter((d) => d.configKey !== design.configKey);
       writeUserSavedDesigns(activeUser, next);
       setSavedDesigns(next);
-      showToast('Removed from Saved Designs');
+      showToast(t('common.saved'));
       if (removed && isSupabaseConfigured && !activeUser.id.startsWith('usr-demo-')) {
         deleteUserSavedDesign(activeUser.id, removed.id).catch(() => {});
       }
@@ -1324,7 +1557,7 @@ export default function App() {
 
     if (alreadySaved && sessionOverride) {
       setSavedDesigns(existing);
-      showToast('Design Saved!');
+      showToast(t('studio.designSaved'));
       return;
     }
 
@@ -1336,7 +1569,7 @@ export default function App() {
     const next = [created, ...existing.filter((d) => d.configKey !== design.configKey)];
     writeUserSavedDesigns(activeUser, next);
     setSavedDesigns(next);
-    showToast('Design Saved!');
+    showToast(t('studio.designSaved'));
     if (isSupabaseConfigured && !activeUser.id.startsWith('usr-demo-')) {
       saveUserCustomDesign(activeUser.id, created).catch(() => {});
     }
@@ -1348,7 +1581,7 @@ export default function App() {
     const next = existing.filter((d) => d.id !== designId);
     writeUserSavedDesigns(currentUser, next);
     setSavedDesigns(next);
-    showToast('Saved design deleted');
+    showToast(t('saved.deleteDesignTitle'));
     if (isSupabaseConfigured && !currentUser.id.startsWith('usr-demo-')) {
       deleteUserSavedDesign(currentUser.id, designId).catch(() => {});
     }
@@ -1361,7 +1594,7 @@ export default function App() {
 
   const openArtisanDashboard = () => {
     requireAuth(
-      'Sign in as an Artisan to open the Artisan Dashboard',
+      t('nav.artisanAccessBody'),
       () => navigateTo('artisan-dashboard'),
       { requireArtisan: true },
     );
@@ -1427,28 +1660,67 @@ export default function App() {
     setCart(accountItems);
   };
 
-  const loadSellerWorkspaceData = async (session: UserSession) => {
+  const loadSellerWorkspaceData = async (
+    session: UserSession,
+    options?: { reloadCatalog?: boolean; preloadedArtisan?: Artisan },
+  ) => {
     if (!isAuthenticatedSupabaseUser(session) || !session.hasSellerAccess) {
       return;
     }
 
-    try {
-      const ownerArtisan = await fetchArtisanByOwner(session.id);
-      const resolvedArtisanId = ownerArtisan?.id || session.artisanId;
+    dataModeRef.current = 'supabase';
+    const shouldShowInitialLoader =
+      !options?.preloadedArtisan &&
+      checkedWorkshopOwnerIdRef.current !== session.id &&
+      !session.artisanId;
+    if (shouldShowInitialLoader) {
+      setLoadingSellerWorkspace(true);
+    }
 
-      if (ownerArtisan) {
+    try {
+      const [catalogPair, queriedOwnerArtisan] = await Promise.all([
+        options?.reloadCatalog
+          ? Promise.all([fetchArtisans(), fetchProducts()])
+          : Promise.resolve(null),
+        options?.preloadedArtisan
+          ? Promise.resolve(options.preloadedArtisan)
+          : fetchArtisanByOwner(session.id),
+      ]);
+      if (dataModeRef.current !== 'supabase') return;
+
+      const ownerArtisan = queriedOwnerArtisan ?? options?.preloadedArtisan ?? null;
+      checkedWorkshopOwnerIdRef.current = session.id;
+      const resolvedArtisanId = ownerArtisan?.id;
+
+      if (catalogPair) {
+        const [loadedArtisans, loadedProducts] = catalogPair;
+        setArtisans(
+          ownerArtisan
+            ? loadedArtisans.some((a) => a.id === ownerArtisan.id)
+              ? loadedArtisans.map((a) => (a.id === ownerArtisan.id ? ownerArtisan : a))
+              : [ownerArtisan, ...loadedArtisans]
+            : loadedArtisans,
+        );
+        setProducts(loadedProducts);
+      } else if (ownerArtisan) {
         setArtisans((prev) => {
           const exists = prev.some((a) => a.id === ownerArtisan.id);
           return exists
             ? prev.map((a) => (a.id === ownerArtisan.id ? ownerArtisan : a))
             : [ownerArtisan, ...prev];
         });
+      }
 
-        if (session.artisanId !== ownerArtisan.id) {
-          setCurrentUser((prev) =>
-            prev && prev.id === session.id ? { ...prev, artisanId: ownerArtisan.id } : prev,
-          );
-        }
+      if (session.artisanId !== resolvedArtisanId) {
+        setCurrentUser((prev) =>
+          prev && prev.id === session.id
+            ? {
+                ...prev,
+                artisanId: resolvedArtisanId,
+                name: ownerArtisan?.name || prev.name,
+              }
+            : prev,
+        );
       }
 
       if (!resolvedArtisanId) {
@@ -1462,6 +1734,7 @@ export default function App() {
         fetchArtisanOrders(resolvedArtisanId),
         fetchArtisanCustomRequests(resolvedArtisanId),
       ]);
+      if (dataModeRef.current !== 'supabase') return;
 
       if (sellerProductRes.fromSupabase) {
         setProducts((prev) => [
@@ -1474,13 +1747,189 @@ export default function App() {
       setCustomRequests(artisanReqs);
     } catch (err) {
       console.warn('[CraftMitra Data] Error loading seller workspace data:', err);
+    } finally {
+      setLoadingSellerWorkspace(false);
     }
+  };
+
+  const handleCompleteWorkshopSetup = async (payload: ArtisanRegistrationPayload) => {
+    const result = await createArtisanWorkshop(payload);
+
+    if (result.error || !result.artisan || !result.session) {
+      throw new Error(
+        result.error || 'Unable to create your workshop right now. Please try again.',
+      );
+    }
+
+    const createdArtisan = result.artisan;
+    const nextSession = result.session;
+
+    dataModeRef.current = 'supabase';
+    setArtisans((prev) => [
+      createdArtisan,
+      ...prev.filter((a) => a.id !== createdArtisan.id),
+    ]);
+    setCurrentUser(nextSession);
+
+    await loadSellerWorkspaceData(nextSession, { preloadedArtisan: createdArtisan });
+    navigateTo('artisan-dashboard');
+    showToast(
+      result.alreadyExists
+        ? t('toasts.workshopLinked')
+        : t('toasts.workshopCreated'),
+    );
+  };
+
+  const handleUpdateWorkshopProfile = async (
+    artisanId: string,
+    payload: ArtisanRegistrationPayload,
+  ) => {
+    const result = await updateArtisanWorkshop(artisanId, payload);
+
+    if (result.error || !result.artisan || !result.session) {
+      throw new Error(
+        result.error || 'Unable to update your workshop profile right now. Please try again.',
+      );
+    }
+
+    const updatedArtisan = result.artisan;
+    const nextSession = result.session;
+
+    dataModeRef.current = 'supabase';
+    setArtisans((prev) =>
+      prev.some((a) => a.id === updatedArtisan.id)
+        ? prev.map((a) => (a.id === updatedArtisan.id ? updatedArtisan : a))
+        : [updatedArtisan, ...prev],
+    );
+    setSelectedArtisan((prev) =>
+      prev && prev.id === updatedArtisan.id ? updatedArtisan : prev,
+    );
+    setCurrentUser((prev) =>
+      prev && prev.id === nextSession.id
+        ? {
+            ...prev,
+            name: updatedArtisan.name,
+            artisanId: updatedArtisan.id,
+          }
+        : prev,
+    );
+    showToast(t('toasts.workshopUpdated'));
+  };
+
+  const handleOpenMyStorefront = async () => {
+    setProfileMenuOpen(false);
+    if (!currentUser) return;
+
+    const targetUserId = currentUser.id;
+    const targetArtisanId = currentUser.artisanId;
+
+    if (isAuthenticatedSupabaseUser(currentUser)) {
+      let ownArtisan = targetArtisanId
+        ? artisans.find((a) => a.id === targetArtisanId)
+        : undefined;
+
+      if (!ownArtisan) {
+        ownArtisan = (await fetchArtisanByOwner(targetUserId)) ?? undefined;
+        if (ownArtisan) {
+          const linked = ownArtisan;
+          setArtisans((prev) => [linked, ...prev.filter((a) => a.id !== linked.id)]);
+          setCurrentUser((prev) =>
+            prev && prev.id === targetUserId
+              ? { ...prev, artisanId: linked.id, name: linked.name }
+              : prev,
+          );
+        }
+      }
+
+      if (!ownArtisan) {
+        navigateTo('artisan-dashboard');
+        showToast(t('toasts.completeSetupForStorefront'));
+        return;
+      }
+
+      openArtisanStorefront(ownArtisan);
+      return;
+    }
+
+    const demoStudio = artisans.find((a) => a.id === targetArtisanId) ?? artisans[0];
+    if (demoStudio) openArtisanStorefront(demoStudio);
   };
 
   // Unified role-based auth handlers
   const handleLoginSuccess = (session: UserSession) => {
-    activateCartForSession(currentUser, session);
-    setCurrentUser(session);
+    const activePrevUser = currentUserRef.current;
+    const isRealSupabaseLogin = Boolean(isSupabaseConfigured && !session.id.startsWith('usr-demo-'));
+    const isSameSupabaseUser = Boolean(
+      isRealSupabaseLogin && activePrevUser && activePrevUser.id === session.id,
+    );
+
+    if (!isRealSupabaseLogin && isAuthenticatedSupabaseUser(activePrevUser)) {
+      void supabaseSignOut();
+    }
+
+    if (isSameSupabaseUser && activePrevUser) {
+      const mergedSession: UserSession = {
+        ...activePrevUser,
+        ...session,
+        activeMode: session.hasSellerAccess
+          ? activePrevUser.hasSellerAccess
+            ? activePrevUser.activeMode
+            : 'artisan'
+          : 'buyer',
+      };
+      currentUserRef.current = mergedSession;
+      setCurrentUser(mergedSession);
+      setUpgradeToArtisan(false);
+      setProfileMenuOpen(false);
+      setAuthModalOpen(false);
+      setAuthGatePrompt(null);
+
+      const pendingAction = pendingAuthActionRef.current;
+      pendingAuthActionRef.current = null;
+      if (pendingAction) {
+        pendingAction(mergedSession);
+        return;
+      }
+
+      if (
+        mergedSession.hasSellerAccess &&
+        mergedSession.activeMode === 'artisan' &&
+        !activePrevUser.hasSellerAccess
+      ) {
+        void loadSellerWorkspaceData(mergedSession, { reloadCatalog: true });
+        navigateTo('artisan-dashboard');
+      }
+      return;
+    }
+
+    const wasDemoMode = dataModeRef.current === 'demo';
+    if (isRealSupabaseLogin && (wasDemoMode || activePrevUser?.id !== session.id)) {
+      dataModeRef.current = 'supabase';
+      checkedWorkshopOwnerIdRef.current = null;
+      setOrders([]);
+      setCustomRequests([]);
+      setSelectedProduct(null);
+      setSelectedArtisan(null);
+    }
+
+    const userSavedLanguage =
+      session.preferredLanguage ?? readExplicitUserSavedLanguage(session.id);
+    if (userSavedLanguage) {
+      if (userSavedLanguage !== currentLanguage) {
+        void i18n.changeLanguage(userSavedLanguage);
+      }
+      persistLanguagePreference(userSavedLanguage, session.id);
+    } else {
+      persistLanguagePreference(currentLanguage, session.id);
+    }
+    const hydratedSession: UserSession = {
+      ...session,
+      preferredLanguage: userSavedLanguage ?? currentLanguage,
+    };
+
+    currentUserRef.current = hydratedSession;
+    activateCartForSession(activePrevUser, hydratedSession);
+    setCurrentUser(hydratedSession);
     setUpgradeToArtisan(false);
     setProfileMenuOpen(false);
     setAuthModalOpen(false);
@@ -1492,7 +1941,7 @@ export default function App() {
     setWishlistItems(localWishlist);
     setSavedDesigns(localDesigns);
 
-    if (isSupabaseConfigured && !session.id.startsWith('usr-demo-')) {
+    if (isRealSupabaseLogin) {
       fetchUserWishlist(session.id)
         .then((remoteWishlist) => {
           const mergedWishlist = Array.from(new Set([...remoteWishlist, ...localWishlist]));
@@ -1521,17 +1970,33 @@ export default function App() {
 
       // Fetch role-appropriate orders, products, & custom requests from Supabase
       if (session.hasSellerAccess && session.activeMode === 'artisan') {
-        void loadSellerWorkspaceData(session);
+        void loadSellerWorkspaceData(session, { reloadCatalog: true });
       } else {
+        void loadSupabaseCatalog();
         fetchBuyerOrders(session.id)
-          .then((buyerOrders) => setOrders(buyerOrders))
+          .then((buyerOrders) => {
+            if (
+              dataModeRef.current === 'supabase' &&
+              currentUserRef.current?.id === session.id
+            ) {
+              setOrders(buyerOrders);
+            }
+          })
           .catch(() => {});
         fetchBuyerCustomRequests(session.id)
-          .then((buyerReqs) => setCustomRequests(buyerReqs))
+          .then((buyerReqs) => {
+            if (
+              dataModeRef.current === 'supabase' &&
+              currentUserRef.current?.id === session.id
+            ) {
+              setCustomRequests(buyerReqs);
+            }
+          })
           .catch(() => {});
       }
     } else {
-      // Reload persisted demo/local orders & requests so logout/login preserves order history
+      // Reload persisted demo/local catalog, orders & requests so demo stays isolated from Supabase
+      enterDemoDataMode();
       void refreshDemoState();
     }
 
@@ -1544,12 +2009,15 @@ export default function App() {
 
     if (session.hasSellerAccess && session.activeMode === 'artisan') {
       navigateTo('artisan-dashboard');
-    } else if (activePage === 'login') {
+    } else if (activePageRef.current === 'login' || activePageRef.current === 'artisan-dashboard') {
       navigateTo('home');
     }
   };
 
   const resetLocalUserState = () => {
+    checkedWorkshopOwnerIdRef.current = null;
+    currentUserRef.current = null;
+    setLoadingSellerWorkspace(false);
     setCurrentUser(null);
     setCart([]);
     clearGuestCartStorage();
@@ -1557,19 +2025,34 @@ export default function App() {
     setWishlistItems([]);
     setSavedDesigns([]);
     setSavedDesignsOpen(false);
-    setOrders(SEED_ORDERS);
-    setCustomRequests(SEED_CUSTOM_REQUESTS);
+    setOrders(isSupabaseConfigured ? [] : SEED_ORDERS);
+    setCustomRequests(isSupabaseConfigured ? [] : SEED_CUSTOM_REQUESTS);
     setUpgradeToArtisan(false);
     setProfileMenuOpen(false);
     pendingAuthActionRef.current = null;
-    if (activePage === 'artisan-dashboard') {
+    const guestLang = readGuestSavedLanguage();
+    persistLanguagePreference(guestLang, null);
+    if (guestLang !== currentLanguage) {
+      void i18n.changeLanguage(guestLang);
+    }
+    if (activePageRef.current === 'artisan-dashboard') {
       navigateTo('home');
     }
   };
 
-  const handleLogout = () => {
-    supabaseSignOut();
+  const handleLoginSuccessRef = useRef(handleLoginSuccess);
+  handleLoginSuccessRef.current = handleLoginSuccess;
+  const resetLocalUserStateRef = useRef(resetLocalUserState);
+  resetLocalUserStateRef.current = resetLocalUserState;
+
+  const handleLogout = async () => {
+    const wasDemoMode = dataModeRef.current === 'demo';
+    const wasArtisan = Boolean(currentUser?.hasSellerAccess);
+    await supabaseSignOut();
     resetLocalUserState();
+    if (isSupabaseConfigured && (wasDemoMode || wasArtisan)) {
+      void loadSupabaseCatalog();
+    }
   };
 
   // Supabase Auth Hydration & Real-time Session Listener
@@ -1577,19 +2060,46 @@ export default function App() {
     let isMounted = true;
 
     // subscribeToAuthChanges receives INITIAL_SESSION automatically from Supabase on mount
-    const { unsubscribe } = subscribeToAuthChanges((session) => {
+    const { unsubscribe } = subscribeToAuthChanges((session, event) => {
       if (!isMounted) return;
+      setAuthHydrating(false);
       if (session) {
-        handleLoginSuccess(session);
+        const activeUser = currentUserRef.current;
+        if (activeUser && activeUser.id === session.id) {
+          // Tab focus or token refresh for the already-signed-in user:
+          // Preserve active page, form state, and mounted onboarding flow.
+          const unlockedSeller = session.hasSellerAccess && !activeUser.hasSellerAccess;
+          if (
+            event === 'USER_UPDATED' ||
+            unlockedSeller ||
+            (session.artisanId && !activeUser.artisanId)
+          ) {
+            const updatedSession: UserSession = {
+              ...activeUser,
+              name: session.name || activeUser.name,
+              artisanId: session.artisanId ?? activeUser.artisanId,
+              hasSellerAccess: session.hasSellerAccess,
+              activeMode: session.hasSellerAccess
+                ? unlockedSeller
+                  ? 'artisan'
+                  : activeUser.activeMode
+                : 'buyer',
+            };
+            currentUserRef.current = updatedSession;
+            setCurrentUser(updatedSession);
+            if (unlockedSeller && updatedSession.activeMode === 'artisan') {
+              navigateTo('artisan-dashboard');
+            }
+          }
+          return;
+        }
+        handleLoginSuccessRef.current(session);
       } else {
         // If logged out from Supabase (and not currently running a local demo session), reset
-        setCurrentUser((prev) => {
-          if (prev && !prev.id.startsWith('usr-demo-')) {
-            resetLocalUserState();
-            return null;
-          }
-          return prev;
-        });
+        const activeUser = currentUserRef.current;
+        if (activeUser && !activeUser.id.startsWith('usr-demo-')) {
+          resetLocalUserStateRef.current();
+        }
       }
     });
 
@@ -1610,59 +2120,47 @@ export default function App() {
     }
   }, [activePage, currentUser?.id, currentUser?.artisanId, currentUser?.hasSellerAccess]);
 
-  // Quick Demo Switcher toggle (bottom-right badge)
-  const isCurrentlyArtisanView =
-    activePage === 'artisan-dashboard' ||
-    Boolean(currentUser?.hasSellerAccess && currentUser?.activeMode === 'artisan');
-
-  const handleQuickDemoToggle = () => {
-    setProfileMenuOpen(false);
-    setUpgradeToArtisan(false);
-    if (isCurrentlyArtisanView) {
-      const nextSession: UserSession = {
-        id: 'usr-demo-buyer',
-        name: 'Ananya Kulkarni',
-        emailOrPhone: 'ananya.k@example.in',
-        hasBuyerAccess: true,
-        hasSellerAccess: false,
-        activeMode: 'buyer',
-      };
-      activateCartForSession(currentUser, nextSession);
-      setCurrentUser(nextSession);
-      setWishlistItems(readUserWishlist(nextSession));
-      setSavedDesigns(readUserSavedDesigns(nextSession));
-      void refreshDemoState();
-      navigateTo('home');
-    } else {
-      const demoArtisan = artisans[0];
-      const nextSession: UserSession = {
-        id: 'usr-demo-artisan',
-        name: demoArtisan?.name ?? 'Raghavendra Kumawat',
-        emailOrPhone: 'atelier@craftmitra.in',
-        hasBuyerAccess: true,
-        hasSellerAccess: true,
-        activeMode: 'artisan',
-        artisanId: demoArtisan?.id,
-      };
-      activateCartForSession(currentUser, nextSession);
-      setCurrentUser(nextSession);
-      setWishlistItems(readUserWishlist(nextSession));
-      setSavedDesigns(readUserSavedDesigns(nextSession));
-      void refreshDemoState();
-      navigateTo('artisan-dashboard');
+  // Refresh authenticated buyer orders & requests whenever opening Order History or refocusing while open
+  useEffect(() => {
+    if (
+      !trackingOpen ||
+      !isAuthenticatedSupabaseUser(currentUser) ||
+      (currentUser.hasSellerAccess && currentUser.activeMode === 'artisan')
+    ) {
+      return;
     }
-  };
+
+    const buyerId = currentUser.id;
+    const refreshBuyerTracking = () => {
+      void fetchBuyerOrders(buyerId).then((buyerOrders) => {
+        if (dataModeRef.current === 'supabase' && currentUserRef.current?.id === buyerId) {
+          setOrders(buyerOrders);
+        }
+      });
+      void fetchBuyerCustomRequests(buyerId).then((buyerReqs) => {
+        if (dataModeRef.current === 'supabase' && currentUserRef.current?.id === buyerId) {
+          setCustomRequests(buyerReqs);
+        }
+      });
+    };
+
+    refreshBuyerTracking();
+    window.addEventListener('focus', refreshBuyerTracking);
+    return () => {
+      window.removeEventListener('focus', refreshBuyerTracking);
+    };
+  }, [trackingOpen, currentUser?.id, currentUser?.hasSellerAccess, currentUser?.activeMode]);
 
   return (
     <div className="min-h-screen bg-[#F7F2E8] text-[#3E342B]">
       {/* Role-Aware Top Navigation Bar */}
       <header className="sticky top-0 z-40 border-b border-[#DFD3BF] bg-[#F7F2E8]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-4 sm:px-6">
           {/* Logo */}
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="font-display text-2xl font-bold tracking-tight text-[#3E342B] whitespace-nowrap shrink-0"
+            className="font-display text-xl font-bold tracking-tight text-[#3E342B] whitespace-nowrap shrink-0 sm:text-2xl"
           >
             CraftMitra
           </button>
@@ -1686,23 +2184,51 @@ export default function App() {
                     setAiSearchError(null);
                   }
                 }}
-                placeholder="AI search: 'brass under 5000', 'cobalt pottery'..."
-                aria-label="Smart AI craft search"
+                placeholder={t('nav.searchPlaceholder')}
+                aria-label={t('nav.searchAria')}
                 className="w-full bg-transparent text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:outline-none"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={clearActiveSearch}
-                  aria-label="Clear search query"
-                  title="Clear search"
+                  aria-label={t('nav.clearSearchAria')}
+                  title={t('nav.clearSearchTitle')}
                   className="inline-flex items-center justify-center rounded p-0.5 text-[#8A7B6D] hover:bg-[#E9DDC8] hover:text-[#3E342B]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
+              <button
+                type="button"
+                onClick={headerVoiceSearch.toggleListening}
+                aria-label={
+                  headerVoiceSearch.isListening
+                    ? t('search.voiceStopAria')
+                    : t('search.voiceStartAria')
+                }
+                aria-pressed={headerVoiceSearch.isListening}
+                title={
+                  headerVoiceSearch.isListening
+                    ? t('search.voiceStopAria')
+                    : t('search.voiceStartTitle', { locale: headerVoiceSearch.speechLocale })
+                }
+                className={`inline-flex items-center justify-center rounded p-1 transition-colors ${
+                  headerVoiceSearch.isListening
+                    ? 'bg-[#B83B2B]/15 text-[#B83B2B] animate-pulse'
+                    : headerVoiceSearch.isSupported
+                      ? 'text-[#6C5E52] hover:bg-[#E9DDC8] hover:text-[#8B5E3C]'
+                      : 'text-[#A89A8B] hover:bg-[#E9DDC8] hover:text-[#6C5E52]'
+                }`}
+              >
+                {headerVoiceSearch.isListening ? (
+                  <MicOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
+              </button>
               <label
-                title="Upload craft photo for AI visual match"
+                title={t('nav.uploadRefTitle')}
                 className="inline-flex cursor-pointer items-center justify-center rounded p-1 text-[#6C5E52] hover:bg-[#E9DDC8] hover:text-[#8B5E3C]"
               >
                 <Camera className="h-3.5 w-3.5" />
@@ -1723,73 +2249,94 @@ export default function App() {
                 ) : (
                   <Sparkles className="h-3 w-3" />
                 )}
-                <span>AI</span>
+                <span>{t('nav.aiButton')}</span>
               </button>
             </form>
           ) : null}
 
           {/* Smooth-Scroll Section Links */}
-          <nav className="hidden items-center gap-5 text-xs font-semibold text-[#6C5E52] xl:flex">
+          <nav className="hidden items-center gap-4 text-xs font-semibold text-[#6C5E52] xl:flex">
             <button
               type="button"
               onClick={() => jumpToSection('marketplace')}
               className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
             >
-              Explore
+              {t('nav.explore')}
             </button>
             <button
               type="button"
               onClick={() => jumpToSection('local-discovery')}
               className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
             >
-              Around Me
+              {t('nav.aroundMe')}
             </button>
             <button
               type="button"
               onClick={() => jumpToSection('meet-makers')}
               className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
             >
-              Artisans
+              {t('nav.artisans')}
             </button>
             <button
               type="button"
               onClick={() => jumpToSection('trash-to-art')}
               className="whitespace-nowrap shrink-0 hover:text-[#3E342B] hover:underline underline-offset-4"
             >
-              Trash into Art
+              {t('nav.trashIntoArt')}
             </button>
           </nav>
 
-          {/* Right Action Controls: Orders, Cart, Login/Profile */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Right Action Controls: Language, Orders, Cart, Login/Profile */}
+          <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
+            <div className="hidden sm:block">
+              <LanguageSelector
+                compact
+                currentLanguage={currentLanguage}
+                onSelectLanguage={handleLanguageChange}
+              />
+            </div>
+
             <button
               type="button"
               onClick={() => setTrackingOpen(true)}
               className="hidden items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8] sm:inline-flex"
             >
               <Package className="h-3.5 w-3.5 text-[#5E5C3E]" />
-              <span>Track Orders</span>
+              <span>{t('nav.trackOrders')}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              aria-label="Open shopping cart"
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8]"
+              aria-label={t('nav.openCartAria')}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-2 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8] sm:px-3"
             >
               <ShoppingBag className="h-3.5 w-3.5 text-[#8B5E3C]" />
-              <span className="font-mono tabular-nums">Cart ({totalBagCount})</span>
+              <span className="font-mono tabular-nums">
+                {t('nav.cartCount', { count: totalBagCount })}
+              </span>
             </button>
 
             {/* Dynamic Navbar Profile Pill (Replaces Login / Register when signed in) */}
-            {authRole === 'guest' || !currentUser ? (
+            {authHydrating && !currentUser ? (
+              <div
+                aria-label={t('nav.checkingSessionAria')}
+                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-[#DFD3BF] bg-white px-2.5 py-2 text-xs font-medium text-[#6C5E52] sm:px-3.5"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8B5E3C]" />
+                <span>{t('common.loading')}</span>
+              </div>
+            ) : authRole === 'guest' || !currentUser ? (
               <button
                 type="button"
                 onClick={() => openAuthModal({ tab: 'login', role: 'buyer' })}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#8B5E3C] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-[#8B5E3C] px-2.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F] sm:px-3.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                <span>Login / Register</span>
+                <span>
+                  {t('nav.login')}
+                  <span className="hidden sm:inline">{t('nav.loginRegisterSlash')}</span>
+                </span>
               </button>
             ) : authRole === 'artisan' ? (
               <div className="relative" ref={profileMenuRef}>
@@ -1803,14 +2350,16 @@ export default function App() {
                   <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/20 text-[11px] font-bold text-white">
                     {getInitials(currentUser.name)}
                   </span>
-                  <span>{getInitials(currentUser.name)} • Artisan Studio</span>
+                  <span>
+                    {getInitials(currentUser.name)} • {t('nav.artisanStudioSuffix')}
+                  </span>
                   <ChevronDown className="h-3.5 w-3.5 text-white/90" />
                 </button>
 
                 {profileMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 w-60 rounded-xl border border-[#DFD3BF] bg-white p-2 shadow-xl"
+                    className="absolute right-0 mt-2 w-64 rounded-xl border border-[#DFD3BF] bg-white p-2 shadow-xl"
                   >
                     <div className="border-b border-[#E9DDC8] px-3 py-2">
                       <p className="truncate text-xs font-semibold text-[#3E342B]">
@@ -1832,22 +2381,17 @@ export default function App() {
                         className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#8B5E3C] hover:bg-[#F7F2E8]"
                       >
                         <LayoutDashboard className="h-3.5 w-3.5" />
-                        <span>Artisan Dashboard</span>
+                        <span>{t('nav.artisanDashboard')}</span>
                       </button>
 
                       <button
                         type="button"
                         role="menuitem"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          const myStudio =
-                            artisans.find((a) => a.id === currentUser.artisanId) ?? artisans[0];
-                          if (myStudio) openArtisanStorefront(myStudio);
-                        }}
+                        onClick={() => void handleOpenMyStorefront()}
                         className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#3E342B] hover:bg-[#F7F2E8]"
                       >
                         <Store className="h-3.5 w-3.5 text-[#5E5C3E]" />
-                        <span>My Storefront</span>
+                        <span>{t('nav.myStorefront')}</span>
                       </button>
 
                       <button
@@ -1858,7 +2402,7 @@ export default function App() {
                       >
                         <span className="inline-flex items-center gap-2">
                           <Heart className="h-3.5 w-3.5 text-[#B83B2B]" />
-                          <span>Saved & Wishlist</span>
+                          <span>{t('nav.savedAndWishlist')}</span>
                         </span>
                         {savedAndWishlistCount > 0 && (
                           <span className="rounded-full bg-[#E9DDC8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#3E342B]">
@@ -1874,7 +2418,7 @@ export default function App() {
                         className="flex w-full items-center gap-2 rounded-lg border-t border-[#E9DDC8] px-3 py-2 text-left text-xs font-medium text-[#6C5E52] hover:bg-[#F7F2E8] hover:text-[#3E342B]"
                       >
                         <LogOut className="h-3.5 w-3.5" />
-                        <span>Logout</span>
+                        <span>{t('nav.logout')}</span>
                       </button>
                     </div>
                   </div>
@@ -1901,7 +2445,7 @@ export default function App() {
                 {profileMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 w-60 rounded-xl border border-[#DFD3BF] bg-white p-2 shadow-xl"
+                    className="absolute right-0 mt-2 w-64 rounded-xl border border-[#DFD3BF] bg-white p-2 shadow-xl"
                   >
                     <div className="border-b border-[#E9DDC8] px-3 py-2">
                       <p className="truncate text-xs font-semibold text-[#3E342B]">
@@ -1923,7 +2467,7 @@ export default function App() {
                         className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-[#3E342B] hover:bg-[#F7F2E8]"
                       >
                         <Package className="h-3.5 w-3.5 text-[#5E5C3E]" />
-                        <span>My Orders ({orders.length})</span>
+                        <span>{t('nav.myOrdersCount', { count: orders.length })}</span>
                       </button>
 
                       <button
@@ -1934,7 +2478,7 @@ export default function App() {
                       >
                         <span className="inline-flex items-center gap-2">
                           <Heart className="h-3.5 w-3.5 text-[#B83B2B]" />
-                          <span>Saved & Wishlist</span>
+                          <span>{t('nav.savedAndWishlist')}</span>
                         </span>
                         {savedAndWishlistCount > 0 && (
                           <span className="rounded-full bg-[#E9DDC8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#3E342B]">
@@ -1950,7 +2494,7 @@ export default function App() {
                         className="flex w-full items-center gap-2 rounded-lg border-t border-[#E9DDC8] px-3 py-2 text-left text-xs font-medium text-[#6C5E52] hover:bg-[#F7F2E8] hover:text-[#3E342B]"
                       >
                         <LogOut className="h-3.5 w-3.5" />
-                        <span>Logout</span>
+                        <span>{t('nav.logout')}</span>
                       </button>
                     </div>
                   </div>
@@ -1961,7 +2505,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label="Toggle mobile menu"
+              aria-label={t('nav.toggleMobileMenuAria')}
               className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#DFD3BF] bg-white xl:hidden"
             >
               {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
@@ -1969,26 +2513,54 @@ export default function App() {
           </div>
         </div>
 
-        {/* Attached Visual Search Bar Notice */}
-        {(searchImage || aiSearchError) && (
-          <div className="border-t border-[#DFD3BF] bg-white px-4 py-2 sm:px-6">
+        {/* Attached Visual Search & Voice Search Notice */}
+        {(searchImage || aiSearchError || headerVoiceSearch.isListening || headerVoiceSearch.error) && (
+          <div
+            aria-live="polite"
+            className="border-t border-[#DFD3BF] bg-white px-4 py-2 sm:px-6"
+          >
             <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 text-xs">
+              {headerVoiceSearch.isListening && (
+                <div className="flex items-center gap-2 text-[#8B5E3C]">
+                  <span className="inline-block h-2 w-2 rounded-full bg-[#B83B2B] animate-ping" />
+                  <span className="font-medium">
+                    {t('search.voiceListening', { locale: headerVoiceSearch.speechLocale })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={headerVoiceSearch.stopListening}
+                    className="font-semibold text-[#B83B2B] underline"
+                  >
+                    {t('search.voiceStopAria')}
+                  </button>
+                </div>
+              )}
+              {headerVoiceSearch.error && (
+                <div className="flex items-center gap-2 text-[#B83B2B]">
+                  <span>{headerVoiceSearch.error}</span>
+                  <button
+                    type="button"
+                    onClick={headerVoiceSearch.clearError}
+                    className="font-semibold text-[#8B5E3C] underline"
+                  >
+                    {t('common.dismiss')}
+                  </button>
+                </div>
+              )}
               {searchImage && (
                 <div className="flex items-center gap-2.5">
                   <img
                     src={searchImage.preview}
-                    alt="Uploaded craft reference"
+                    alt={t('nav.refAttachedAlt')}
                     className="h-8 w-8 rounded object-cover border border-[#DFD3BF]"
                   />
-                  <span className="text-[#3E342B]">
-                    Reference photo attached — click AI to match similar crafts.
-                  </span>
+                  <span className="text-[#3E342B]">{t('nav.refAttachedNotice')}</span>
                   <button
                     type="button"
                     onClick={() => setSearchImage(null)}
                     className="font-semibold text-[#8B5E3C] underline"
                   >
-                    Remove
+                    {t('nav.remove')}
                   </button>
                 </div>
               )}
@@ -2017,19 +2589,47 @@ export default function App() {
                     setAiSearchError(null);
                   }
                 }}
-                placeholder="AI search: 'brass under 5000', 'pottery'..."
+                placeholder={t('nav.searchPlaceholderMobile')}
                 className="w-full bg-transparent text-xs focus:outline-none"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={clearActiveSearch}
-                  aria-label="Clear search query"
+                  aria-label={t('nav.clearSearchAria')}
                   className="p-0.5 text-[#8A7B6D] hover:text-[#3E342B]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
+              <button
+                type="button"
+                onClick={headerVoiceSearch.toggleListening}
+                aria-label={
+                  headerVoiceSearch.isListening
+                    ? t('search.voiceStopAria')
+                    : t('search.voiceStartAria')
+                }
+                aria-pressed={headerVoiceSearch.isListening}
+                title={
+                  headerVoiceSearch.isListening
+                    ? t('search.voiceStopAria')
+                    : t('search.voiceStartTitle', { locale: headerVoiceSearch.speechLocale })
+                }
+                className={`inline-flex items-center justify-center rounded p-1 transition-colors ${
+                  headerVoiceSearch.isListening
+                    ? 'bg-[#B83B2B]/15 text-[#B83B2B] animate-pulse'
+                    : headerVoiceSearch.isSupported
+                      ? 'text-[#6C5E52] hover:text-[#8B5E3C]'
+                      : 'text-[#A89A8B]'
+                }`}
+              >
+                {headerVoiceSearch.isListening ? (
+                  <MicOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
+              </button>
               <label className="cursor-pointer p-1 text-[#6C5E52]">
                 <Camera className="h-3.5 w-3.5" />
                 <input
@@ -2043,21 +2643,21 @@ export default function App() {
                 type="submit"
                 className="rounded bg-[#8B5E3C] px-2.5 py-1 text-[11px] font-semibold text-white"
               >
-                Match
+                {t('nav.matchButton')}
               </button>
             </form>
             <div className="flex flex-col gap-2.5 text-sm font-medium text-[#3E342B]">
               <button type="button" onClick={() => jumpToSection('marketplace')} className="text-left py-1">
-                Explore Crafts
+                {t('nav.exploreCrafts')}
               </button>
               <button type="button" onClick={() => jumpToSection('local-discovery')} className="text-left py-1">
-                Around Me
+                {t('nav.aroundMe')}
               </button>
               <button type="button" onClick={() => jumpToSection('meet-makers')} className="text-left py-1">
-                Artisans
+                {t('nav.artisans')}
               </button>
               <button type="button" onClick={() => jumpToSection('trash-to-art')} className="text-left py-1">
-                Trash into Art
+                {t('nav.trashIntoArt')}
               </button>
               <button
                 type="button"
@@ -2067,15 +2667,32 @@ export default function App() {
                 }}
                 className="text-left py-1 text-[#8B5E3C]"
               >
-                Track Orders ({orders.length})
+                {t('nav.trackOrdersCount', { count: orders.length })}
               </button>
+              <div className="border-t border-[#E9DDC8] pt-3 sm:hidden">
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#6C5E52]">
+                  {t('common.language')}
+                </p>
+                <LanguageSelector
+                  fullWidth
+                  currentLanguage={currentLanguage}
+                  onSelectLanguage={handleLanguageChange}
+                />
+              </div>
             </div>
           </div>
         )}
       </header>
 
       {/* Multi-View Client-Side Page Switcher */}
-      {activePage === 'login' ? (
+      {authHydrating && !currentUser ? (
+        <main className="mx-auto flex min-h-[60vh] max-w-7xl flex-col items-center justify-center px-4 py-20 text-center">
+          <Loader2 className="h-7 w-7 animate-spin text-[#8B5E3C]" />
+          <p className="mt-3 text-sm font-medium text-[#6C5E52]">
+            {t('nav.restoringAccount')}
+          </p>
+        </main>
+      ) : activePage === 'login' ? (
         <LoginRegisterView
           artisans={artisans}
           upgradeAccount={upgradeToArtisan ? currentUser : null}
@@ -2086,6 +2703,7 @@ export default function App() {
       ) : activePage === 'custom-studio' ? (
         <CustomStudioScratchView
           artisans={artisans}
+          localizedArtisans={displayArtisans}
           userLocation={userLocation}
           currentUser={currentUser}
           savedDesigns={savedDesigns}
@@ -2107,6 +2725,8 @@ export default function App() {
           key={catalogSeed.key}
           products={products}
           artisans={artisans}
+          localizedProducts={displayProducts}
+          localizedArtisans={displayArtisans}
           initialCategory={catalogSeed.category}
           initialOnlyUpcycled={catalogSeed.onlyUpcycled}
           initialOnlyCustomizable={catalogSeed.onlyCustomizable}
@@ -2127,7 +2747,7 @@ export default function App() {
           }
           onAddToCart={(prod) => {
             if (handleAddToCart(prod)) {
-              showToast('Added to Cart');
+              showToast(t('common.addedToCart'));
             }
           }}
         />
@@ -2136,14 +2756,19 @@ export default function App() {
           product={selectedProduct}
           artisan={artisans.find((a) => a.id === selectedProduct.artisanId)}
           artisans={artisans}
+          localizedProduct={displayProductById.get(selectedProduct.id) ?? selectedProduct}
+          localizedArtisan={
+            displayArtisanById.get(selectedProduct.artisanId) ??
+            artisans.find((a) => a.id === selectedProduct.artisanId)
+          }
           currentUser={currentUser}
           initialOpenCustomizer={openCustomizerOnDetail}
           backLabel={
             productReturnPage === 'catalog'
-              ? 'Back to Catalog'
+              ? t('common.backToCatalog')
               : productReturnPage === 'artisan-profile'
-                ? 'Back to Storefront'
-                : 'Back to Marketplace'
+                ? t('common.backToStorefront')
+                : t('common.backToMarketplace')
           }
           onBackToMarketplace={() => returnWithPreservedScroll(productReturnPage)}
           onAddToCart={handleAddToCart}
@@ -2158,22 +2783,25 @@ export default function App() {
       ) : activePage === 'all-artisans' ? (
         <ArtisanDirectoryView
           artisans={artisans}
+          localizedArtisans={displayArtisans}
           userLocation={userLocation}
           onBackToHome={() => returnWithPreservedScroll('home')}
           onSelectArtisan={openArtisanStorefront}
         />
       ) : activePage === 'artisan-profile' && selectedArtisan ? (
         <ArtisanProfileView
-          artisan={selectedArtisan}
-          products={products}
+          artisan={displayArtisanById.get(selectedArtisan.id) ?? selectedArtisan}
+          products={displayProducts}
           backLabel={
             artisanReturnPage === 'all-artisans'
-              ? 'Back to Directory'
+              ? t('common.backToDirectory')
               : artisanReturnPage === 'product-detail'
-                ? 'Back to Craft'
+                ? t('common.backToCraft')
                 : artisanReturnPage === 'catalog'
-                  ? 'Back to Catalog'
-                  : 'Back to Home'
+                  ? t('common.backToCatalog')
+                  : artisanReturnPage === 'artisan-dashboard'
+                    ? t('common.backToDashboard')
+                    : t('common.backToHome')
           }
           onBackToHome={() => returnWithPreservedScroll(artisanReturnPage)}
           onViewAllArtisans={() => navigateTo('all-artisans')}
@@ -2183,7 +2811,7 @@ export default function App() {
           }
           onAddToCart={(prod) => {
             if (handleAddToCart(prod)) {
-              showToast('Added to Cart');
+              showToast(t('common.addedToCart'));
             }
           }}
         />
@@ -2196,8 +2824,15 @@ export default function App() {
             customRequests={customRequests}
             loggedInArtisanId={currentUser.artisanId}
             isAuthenticatedSeller={isAuthenticatedSupabaseUser(currentUser)}
+            sellerUserId={currentUser.id}
+            sellerName={currentUser.name}
+            loadingSellerWorkspace={loadingSellerWorkspace}
+            onCompleteWorkshopSetup={handleCompleteWorkshopSetup}
+            onCancelWorkshopSetup={() => navigateTo('home')}
+            onUpdateWorkshopProfile={handleUpdateWorkshopProfile}
             onUploadProduct={handleUploadProduct}
             onUpdateProduct={handleUpdateProduct}
+            onDeleteProduct={handleDeleteProduct}
             onUpdateOrderStatus={handleUpdateOrderStatus}
             onUpdateCustomRequest={handleUpdateCustomRequest}
             onViewPublicStorefront={openArtisanStorefront}
@@ -2207,10 +2842,10 @@ export default function App() {
             <div className="rounded-2xl border border-[#DFD3BF] bg-white p-8">
               <Store className="mx-auto h-8 w-8 text-[#8B5E3C]" />
               <h2 className="mt-3 font-display text-2xl font-semibold text-[#3E342B]">
-                Artisan Studio Access Required
+                {t('nav.artisanAccessTitle')}
               </h2>
               <p className="mt-2 text-sm text-[#6C5E52]">
-                Sign in with an Artisan account or use the 1-Click Demo Artisan button to manage workshop orders and craft listings.
+                {t('nav.artisanAccessBody')}
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-3">
                 <button
@@ -2218,14 +2853,14 @@ export default function App() {
                   onClick={openArtisanDashboard}
                   className="rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#744C2F]"
                 >
-                  Sign In as Artisan
+                  {t('nav.signInAsArtisan')}
                 </button>
                 <button
                   type="button"
                   onClick={() => navigateTo('home')}
                   className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-5 py-2.5 text-xs font-semibold text-[#3E342B] hover:bg-[#E9DDC8]"
                 >
-                  Return to Marketplace
+                  {t('nav.returnToMarketplace')}
                 </button>
               </div>
             </div>
@@ -2240,13 +2875,13 @@ export default function App() {
               <div className="flex flex-col justify-between rounded-2xl border border-[#DFD3BF] bg-white p-8 lg:col-span-6">
                 <div>
                   <p className="text-xs font-semibold text-[#5E5C3E]">
-                    Direct-From-Artisan Trade · 88%–91% Payout to Makers
+                    {t('home.heroEyebrow')}
                   </p>
                   <h1 className="mt-3 font-display text-4xl font-semibold leading-tight text-[#3E342B] text-balance sm:text-5xl">
-                    Authentic Indian craft, direct from rural studios to your home.
+                    {t('home.heroTitle')}
                   </h1>
                   <p className="mt-4 max-w-xl text-base leading-relaxed text-[#6C5E52]">
-                    Explore Jaipur Blue Pottery, Bastar Dhokra brass, Mithila Madhubani art, and circular upcycled pieces with verified Craft DNA—or co-design custom work in 3D.
+                    {t('home.heroSubtitle')}
                   </p>
                 </div>
 
@@ -2256,7 +2891,7 @@ export default function App() {
                     onClick={() => jumpToSection('marketplace')}
                     className="whitespace-nowrap rounded-lg bg-[#8B5E3C] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
                   >
-                    Explore Crafts
+                    {t('home.exploreCraftsBtn')}
                   </button>
                   <button
                     type="button"
@@ -2264,7 +2899,7 @@ export default function App() {
                     className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#A3A17A]/50 bg-[#F7F2E8] px-5 py-3 text-sm font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
                   >
                     <Sparkles className="h-4 w-4 text-[#8B5E3C]" />
-                    <span>AI Custom Studio</span>
+                    <span>{t('home.aiCustomStudioBtn')}</span>
                   </button>
                 </div>
               </div>
@@ -2272,7 +2907,7 @@ export default function App() {
               <div className="overflow-hidden rounded-2xl border border-[#DFD3BF] bg-white lg:col-span-6">
                 <CraftArtwork
                   artworkKey="hero-atelier"
-                  title="Jaipur Blue Pottery Master Atelier"
+                  title={t('home.heroImageTitle')}
                   aspectClass="aspect-[16/10] lg:h-full"
                 />
               </div>
@@ -2283,12 +2918,12 @@ export default function App() {
           <section id="marketplace" className="mx-auto max-w-7xl scroll-mt-20 px-4 py-12 sm:px-6">
             <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#DFD3BF] pb-5">
               <div>
-                <p className="text-xs font-semibold text-[#5E5C3E]">Curated Direct Catalog</p>
+                <p className="text-xs font-semibold text-[#5E5C3E]">{t('home.catalogEyebrow')}</p>
                 <h2 className="mt-1 font-display text-3xl font-semibold text-[#3E342B]">
-                  Featured Handcrafted Collections
+                  {t('home.catalogHeading')}
                 </h2>
                 <p className="mt-1 text-xs text-[#6C5E52]">
-                  Showing a curated selection — click any craft for Craft DNA, 3D preview & AI customizer.
+                  {t('home.catalogSubheading')}
                 </p>
               </div>
               <button
@@ -2296,7 +2931,7 @@ export default function App() {
                 onClick={() => openFullCatalog(true)}
                 className="whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-white px-4 py-2.5 text-xs font-semibold text-[#8B5E3C] transition-colors hover:bg-[#8B5E3C] hover:text-white"
               >
-                Browse All Crafts →
+                {t('home.browseAllCrafts')}
               </button>
             </div>
 
@@ -2304,23 +2939,23 @@ export default function App() {
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5E5C3E]">
                 <Sparkles className="h-3 w-3 text-[#8B5E3C]" />
-                <span>Try AI Search:</span>
+                <span>{t('home.tryAiSearch')}</span>
               </span>
               {AI_SEARCH_SUGGESTIONS.map((chip) => {
                 const isSelected =
-                  submittedSearchQuery.trim().toLowerCase() === chip.toLowerCase();
+                  submittedSearchQuery.trim().toLowerCase() === chip.query.toLowerCase();
                 return (
                   <button
-                    key={chip}
+                    key={chip.key}
                     type="button"
-                    onClick={() => void executeCraftSearch(chip)}
+                    onClick={() => void executeCraftSearch(chip.query)}
                     className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                       isSelected
                         ? 'border-[#8B5E3C] bg-[#8B5E3C] text-white'
                         : 'border-[#DFD3BF] bg-white text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#F7F2E8]'
                     }`}
                   >
-                    {chip}
+                    {t(`home.searchSuggestions.${chip.key}`)}
                   </button>
                 );
               })}
@@ -2340,7 +2975,7 @@ export default function App() {
                         : 'text-[#6C5E52] hover:text-[#3E342B]'
                     }`}
                   >
-                    {tab}
+                    {t(`common.categories.${tab}`)}
                   </button>
                 ))}
               </div>
@@ -2349,7 +2984,7 @@ export default function App() {
               <div className="flex items-center gap-2 rounded-xl border border-[#DFD3BF] bg-white px-3 py-2">
                 <ArrowUpDown className="h-3.5 w-3.5 text-[#8B5E3C]" />
                 <label htmlFor="explore-sort" className="text-xs font-semibold text-[#6C5E52]">
-                  Sort by
+                  {t('common.sortBy')}
                 </label>
                 <select
                   id="explore-sort"
@@ -2359,9 +2994,9 @@ export default function App() {
                   }
                   className="bg-transparent text-xs font-semibold text-[#3E342B] focus:outline-none"
                 >
-                  <option value="featured">Featured</option>
-                  <option value="price-asc">Price: Low to High</option>
-                  <option value="price-desc">Price: High to Low</option>
+                  <option value="featured">{t('home.sortFeatured')}</option>
+                  <option value="price-asc">{t('home.sortPriceAsc')}</option>
+                  <option value="price-desc">{t('home.sortPriceDesc')}</option>
                 </select>
               </div>
             </div>
@@ -2374,18 +3009,18 @@ export default function App() {
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B5E3C]">
                       <Sparkles className="h-3.5 w-3.5" />
                       <span>
-                        AI Search:{' '}
+                        {t('home.aiSearchLabel')}{' '}
                         <span className="text-[#3E342B]">
-                          &ldquo;{submittedSearchQuery || 'Visual Craft Match'}&rdquo;
+                          &ldquo;{submittedSearchQuery || t('home.visualCraftMatch')}&rdquo;
                         </span>
                       </span>
                     </span>
                     <span className="rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#3E342B]">
                       {searchEvaluation.isZeroMatchFallback && !isImageAiSearchActive
-                        ? `0 exact matches · showing ${filteredProducts.length} closest`
-                        : `${filteredProducts.length} ${
-                            filteredProducts.length === 1 ? 'result' : 'results'
-                          }`}
+                        ? t('home.exactZeroMatchCount', { count: filteredProducts.length })
+                        : filteredProducts.length === 1
+                          ? t('home.resultSingle', { count: filteredProducts.length })
+                          : t('home.resultPlural', { count: filteredProducts.length })}
                     </span>
                     {!isImageAiSearchActive &&
                       searchEvaluation.parsed.criteriaLabels.map((lbl) => (
@@ -2393,7 +3028,7 @@ export default function App() {
                           key={lbl}
                           className="rounded-md bg-[#E9DDC8]/70 px-2 py-0.5 text-[11px] font-medium text-[#5E5C3E]"
                         >
-                          {lbl}
+                          {localizeSearchCriteriaLabel(lbl, t)}
                         </span>
                       ))}
                   </div>
@@ -2403,7 +3038,7 @@ export default function App() {
                     className="inline-flex items-center gap-1 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1.5 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:text-[#8B5E3C]"
                   >
                     <X className="h-3.5 w-3.5" />
-                    <span>Clear</span>
+                    <span>{t('common.clear')}</span>
                   </button>
                 </div>
 
@@ -2411,7 +3046,9 @@ export default function App() {
                   <p className="mt-2 text-xs text-[#6C5E52]">
                     {aiSearchResult.explanation}
                     {aiSearchResult.detectedMotifs.length > 0
-                      ? ` · Motifs: ${aiSearchResult.detectedMotifs.join(', ')}`
+                      ? t('home.motifsSuffix', {
+                          motifs: aiSearchResult.detectedMotifs.join(', '),
+                        })
                       : ''}
                   </p>
                 )}
@@ -2421,14 +3058,14 @@ export default function App() {
             {/* Zero-Match Fallback Banner + 3D Studio Handoff */}
             {isNaturalSearchActive &&
               !isImageAiSearchActive &&
-              searchEvaluation.isZeroMatchFallback && (
+              isZeroMatchFallbackEffective && (
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#A3A17A]/60 bg-[#FAF6EE] p-4">
                   <div>
                     <p className="font-display text-base font-semibold text-[#3E342B]">
-                      No exact crafts matched all criteria in &ldquo;{submittedSearchQuery}&rdquo;
+                      {t('home.zeroMatchTitle', { query: submittedSearchQuery })}
                     </p>
                     <p className="mt-0.5 text-xs text-[#6C5E52]">
-                      We found the closest related handcrafted pieces below—or co-design this exact concept in our interactive 3D Studio.
+                      {t('home.zeroMatchBody')}
                     </p>
                   </div>
                   <button
@@ -2437,7 +3074,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    <span>Customize in 3D Studio →</span>
+                    <span>{t('home.customizeInStudio')}</span>
                   </button>
                 </div>
               )}
@@ -2455,7 +3092,7 @@ export default function App() {
             ) : filteredProducts.length === 0 ? (
               <div className="mt-8 rounded-xl border border-[#DFD3BF] bg-white p-10 text-center">
                 <p className="font-display text-lg font-semibold text-[#3E342B]">
-                  No crafts match this category tab for your current search.
+                  {t('home.emptyCategory')}
                 </p>
                 <div className="mt-4 flex flex-wrap justify-center gap-3">
                   <button
@@ -2466,7 +3103,7 @@ export default function App() {
                     }}
                     className="rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#744C2F]"
                   >
-                    Show All Handicrafts
+                    {t('home.showAllHandicrafts')}
                   </button>
                   {submittedSearchQuery.trim() && (
                     <button
@@ -2474,7 +3111,7 @@ export default function App() {
                       onClick={() => openStudioWithSearchSeed(submittedSearchQuery)}
                       className="rounded-lg border border-[#8B5E3C] bg-[#F7F2E8] px-4 py-2 text-xs font-semibold text-[#8B5E3C] hover:bg-[#E9DDC8]"
                     >
-                      Customize in 3D Studio →
+                      {t('home.customizeInStudio')}
                     </button>
                   )}
                 </div>
@@ -2484,13 +3121,23 @@ export default function App() {
                 <div className="mt-8 grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-3">
                   {filteredProducts.slice(0, 6).map((product) => {
                     const maker = artisans.find((a) => a.id === product.artisanId);
+                    const displayProduct = displayProductById.get(product.id) ?? product;
+                    const displayMaker = maker
+                      ? (displayArtisanById.get(maker.id) ?? maker)
+                      : undefined;
                     const isUpcycled = Boolean(
                       product.isTrashToArt || product.category === 'Trash into Art',
                     );
                     const isOwnListing = isOwnStudioListing(product, currentUser);
+                    const rawMatchTag = isAnySearchActive
+                      ? searchEvaluation.matchTagsByProductId[product.id]
+                      : undefined;
                     const matchBadge = isAnySearchActive
-                      ? searchEvaluation.matchTagsByProductId[product.id] ??
-                        (isImageAiSearchActive ? 'Matches: Visual AI' : undefined)
+                      ? rawMatchTag
+                        ? localizeSearchMatchTag(rawMatchTag, t)
+                        : isImageAiSearchActive
+                          ? t('home.matchesVisualAi')
+                          : undefined
                       : undefined;
 
                     return (
@@ -2510,12 +3157,12 @@ export default function App() {
                         <div className="relative">
                           <CraftArtwork
                             artworkKey={product.artworkKey}
-                            title={product.title}
+                            title={displayProduct.title}
                             imageDataUrl={product.imageDataUrl}
                           />
                           {isOwnListing && (
                             <span className="absolute top-3 left-3 z-10 rounded-full border border-[#8B5E3C]/35 bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C] shadow-sm backdrop-blur-sm">
-                              Your Listing
+                              {t('common.yourListing')}
                             </span>
                           )}
                           <button
@@ -2531,14 +3178,14 @@ export default function App() {
                             }}
                             aria-label={
                               wishlistItems.includes(product.id)
-                                ? `Remove ${product.title} from wishlist`
-                                : `Add ${product.title} to wishlist`
+                                ? t('common.removeProductFromWishlistAria', { title: displayProduct.title })
+                                : t('common.addProductToWishlistAria', { title: displayProduct.title })
                             }
                             aria-pressed={wishlistItems.includes(product.id)}
                             title={
                               wishlistItems.includes(product.id)
-                                ? 'Remove from Wishlist'
-                                : 'Add to Wishlist'
+                                ? t('common.removeFromWishlist')
+                                : t('common.addToWishlist')
                             }
                             className={`absolute top-3 right-3 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition-all ${
                               wishlistItems.includes(product.id)
@@ -2557,10 +3204,10 @@ export default function App() {
                         <div className="flex flex-1 flex-col justify-between p-5">
                           <div>
                             <h3 className="font-display text-lg font-semibold text-[#3E342B] group-hover:text-[#8B5E3C]">
-                              {product.title}
+                              {displayProduct.title}
                             </h3>
                             <div className="mt-1">
-                              {maker ? (
+                              {maker && displayMaker ? (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -2572,21 +3219,21 @@ export default function App() {
                                       e.stopPropagation();
                                     }
                                   }}
-                                  title={`View ${maker.name}'s Storefront`}
+                                  title={t('common.viewMakerStorefrontTitle', { name: displayMaker.name })}
                                   className="group/artist inline-flex flex-wrap items-center gap-1 text-left text-xs font-medium text-[#6C5E52] transition-colors hover:text-[#8B5E3C] focus:outline-none focus-visible:text-[#8B5E3C]"
                                 >
                                   <span className="underline decoration-transparent underline-offset-2 transition-colors group-hover/artist:decoration-[#8B5E3C] group-focus-visible/artist:decoration-[#8B5E3C]">
-                                    {maker.name}
+                                    {displayMaker.name}
                                   </span>
                                   <span className="text-[#8A7B6D] transition-colors group-hover/artist:text-[#8B5E3C]">
-                                    · {maker.city}
+                                    · {displayMaker.city}
                                   </span>
                                   <span className="ml-1 inline-flex items-center rounded bg-[#8B5E3C]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#8B5E3C] opacity-0 transition-opacity duration-150 group-hover/artist:opacity-100 group-focus-visible/artist:opacity-100">
-                                    View Storefront →
+                                    {t('common.viewStorefrontArrow')}
                                   </span>
                                 </button>
                               ) : (
-                                <p className="text-xs text-[#6C5E52]">Master Artisan · India</p>
+                                <p className="text-xs text-[#6C5E52]">{t('common.masterArtisanIndia')}</p>
                               )}
                             </div>
                             {matchBadge && (
@@ -2606,12 +3253,12 @@ export default function App() {
                                 <div className="flex flex-wrap items-center justify-end gap-1.5">
                                   {isUpcycled && (
                                     <span className="rounded-full border border-[#A3A17A]/50 bg-[#A3A17A]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#3E342B]">
-                                      Upcycled
+                                      {t('common.upcycled')}
                                     </span>
                                   )}
                                   {product.customizable && (
                                     <span className="rounded-full border border-[#8B5E3C]/25 bg-[#8B5E3C]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
-                                      Customizable
+                                      {t('common.customizable')}
                                     </span>
                                   )}
                                 </div>
@@ -2621,11 +3268,13 @@ export default function App() {
                             <div className="flex items-center justify-between gap-2 border-t border-[#E9DDC8] pt-3">
                               {isOwnListing ? (
                                 <span className="inline-flex items-center rounded-full border border-[#8B5E3C]/30 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
-                                  Your Listing
+                                  {t('common.yourListing')}
                                 </span>
                               ) : (
                                 <span className="text-[11px] text-[#6C5E52]">
-                                  {product.stock > 0 ? `${product.stock} in stock` : 'Made to order'}
+                                  {product.stock > 0
+                                    ? t('common.inStockCount', { count: product.stock })
+                                    : t('common.madeToOrder')}
                                 </span>
                               )}
                               <button
@@ -2634,7 +3283,7 @@ export default function App() {
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   if (handleAddToCart(product)) {
-                                    showToast('Added to Cart');
+                                    showToast(t('common.addedToCart'));
                                   }
                                 }}
                                 onKeyDown={(e) => {
@@ -2644,8 +3293,8 @@ export default function App() {
                                 }}
                                 title={
                                   isOwnListing
-                                    ? 'You cannot add your own studio listing to cart'
-                                    : `Add ${product.title} to cart`
+                                    ? t('common.cannotAddOwnListing')
+                                    : t('common.addProductToCartAria', { title: displayProduct.title })
                                 }
                                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                                   isOwnListing
@@ -2654,7 +3303,7 @@ export default function App() {
                                 }`}
                               >
                                 <ShoppingBag className="h-3.5 w-3.5" />
-                                <span>Add to Cart</span>
+                                <span>{t('common.addToCart')}</span>
                               </button>
                             </div>
                           </div>
@@ -2666,9 +3315,9 @@ export default function App() {
 
                 <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-[#DFD3BF] pt-6">
                   <p className="text-xs font-medium text-[#6C5E52]">
-                    Showing {Math.min(6, filteredProducts.length)} curated crafts
+                    {t('home.showingCuratedCount', { shown: Math.min(6, filteredProducts.length) })}
                     {filteredProducts.length > 6
-                      ? ` out of ${filteredProducts.length} matching pieces`
+                      ? t('home.outOfMatchingCount', { total: filteredProducts.length })
                       : ''}
                   </p>
                   <button
@@ -2676,7 +3325,7 @@ export default function App() {
                     onClick={() => openFullCatalog(true)}
                     className="whitespace-nowrap rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F]"
                   >
-                    Browse All Crafts →
+                    {t('home.browseAllCrafts')}
                   </button>
                 </div>
               </>
@@ -2685,7 +3334,7 @@ export default function App() {
 
           {/* 3. Meet the Maker Centered Spotlight Carousel + View All Artisans */}
           <MeetTheMakerSpotlight
-            artisans={artisans}
+            artisans={displayArtisans}
             userLocation={userLocation}
             onSelectArtisan={openArtisanStorefront}
             onViewAllArtisans={openAllArtisans}
@@ -2697,19 +3346,19 @@ export default function App() {
               <div>
                 <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B5E3C]">
                   <MapPin className="h-3.5 w-3.5" />
-                  <span>What's Around Me?</span>
+                  <span>{t('home.aroundMeEyebrow')}</span>
                 </p>
                 <h2 className="mt-1 font-display text-3xl font-semibold text-[#3E342B]">
-                  Nearby Artisan Studios & Heritage Galleries
+                  {t('home.aroundMeHeading')}
                 </h2>
               </div>
               <p className="max-w-md text-sm text-[#6C5E52]">
-                Explore clickable regional pins on the left or scroll nearby craft clusters sorted by distance in km on the right.
+                {t('home.aroundMeSubheading')}
               </p>
             </div>
 
             <LocalCraftMap
-              artisans={artisans}
+              artisans={displayArtisans}
               userLocation={userLocation}
               isRequestingGps={isRequestingGps}
               geoNotice={geoNotice}
@@ -2726,20 +3375,24 @@ export default function App() {
                 <div>
                   <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5E5C3E]">
                     <Recycle className="h-3.5 w-3.5" />
-                    <span>Circular Material Revival</span>
+                    <span>{t('home.trashEyebrow')}</span>
                   </p>
                   <h2 className="mt-1 font-display text-3xl font-semibold text-[#3E342B]">
-                    Trash into Art
+                    {t('home.trashHeading')}
                   </h2>
                 </div>
                 <p className="max-w-lg text-sm text-[#6C5E52]">
-                  Handcrafted luminaires, upcycled textile totes, and salvaged copper sculptures crafted from discarded materials.
+                  {t('home.trashSubheading')}
                 </p>
               </div>
 
               <div className="mt-8 grid grid-cols-1 gap-7 md:grid-cols-2 lg:grid-cols-4">
                 {trashToArtProducts.map((item) => {
                   const maker = artisans.find((a) => a.id === item.artisanId);
+                  const displayItem = displayProductById.get(item.id) ?? item;
+                  const displayMaker = maker
+                    ? (displayArtisanById.get(maker.id) ?? maker)
+                    : undefined;
                   const isOwnListing = isOwnStudioListing(item, currentUser);
                   return (
                     <div
@@ -2749,12 +3402,12 @@ export default function App() {
                       <div className="relative">
                         <CraftArtwork
                           artworkKey={item.artworkKey}
-                          title={item.title}
+                          title={displayItem.title}
                           imageDataUrl={item.imageDataUrl}
                         />
                         {isOwnListing && (
                           <span className="absolute top-3 left-3 z-10 rounded-full border border-[#8B5E3C]/35 bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C] shadow-sm backdrop-blur-sm">
-                            Your Listing
+                            {t('common.yourListing')}
                           </span>
                         )}
                         <button
@@ -2765,14 +3418,14 @@ export default function App() {
                           }}
                           aria-label={
                             wishlistItems.includes(item.id)
-                              ? `Remove ${item.title} from wishlist`
-                              : `Add ${item.title} to wishlist`
+                              ? t('common.removeProductFromWishlistAria', { title: displayItem.title })
+                              : t('common.addProductToWishlistAria', { title: displayItem.title })
                           }
                           aria-pressed={wishlistItems.includes(item.id)}
                           title={
                             wishlistItems.includes(item.id)
-                              ? 'Remove from Wishlist'
-                              : 'Add to Wishlist'
+                              ? t('common.removeFromWishlist')
+                              : t('common.addToWishlist')
                           }
                           className={`absolute top-3 right-3 z-10 inline-flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition-all ${
                             wishlistItems.includes(item.id)
@@ -2791,35 +3444,35 @@ export default function App() {
                         <div>
                           <p className="font-mono text-xs font-medium text-[#5E5C3E]">
                             {item.craftDna.wasteDivertedKg
-                              ? `${item.craftDna.wasteDivertedKg} kg waste reclaimed`
-                              : '100% Upcycled Materials'}
+                              ? t('home.wasteReclaimedKg', { kg: item.craftDna.wasteDivertedKg })
+                              : t('home.allUpcycledMaterials')}
                           </p>
                           <h3 className="mt-1 font-display text-lg font-semibold text-[#3E342B]">
-                            {item.title}
+                            {displayItem.title}
                           </h3>
-                          {maker && (
+                          {maker && displayMaker && (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 openArtisanStorefront(maker);
                               }}
-                              title={`View ${maker.name}'s Storefront`}
+                              title={t('common.viewMakerStorefrontTitle', { name: displayMaker.name })}
                               className="group/artist mt-1 inline-flex flex-wrap items-center gap-1 text-left text-xs font-medium text-[#6C5E52] transition-colors hover:text-[#8B5E3C] focus:outline-none focus-visible:text-[#8B5E3C]"
                             >
                               <span className="underline decoration-transparent underline-offset-2 transition-colors group-hover/artist:decoration-[#8B5E3C] group-focus-visible/artist:decoration-[#8B5E3C]">
-                                {maker.name}
+                                {displayMaker.name}
                               </span>
                               <span className="text-[#8A7B6D] transition-colors group-hover/artist:text-[#8B5E3C]">
-                                · {maker.city}
+                                · {displayMaker.city}
                               </span>
                               <span className="ml-1 inline-flex items-center rounded bg-[#8B5E3C]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#8B5E3C] opacity-0 transition-opacity duration-150 group-hover/artist:opacity-100 group-focus-visible/artist:opacity-100">
-                                View Storefront →
+                                {t('common.viewStorefrontArrow')}
                               </span>
                             </button>
                           )}
                           <p className="mt-1.5 text-xs leading-relaxed text-[#6C5E52]">
-                            {item.craftDna.sustainabilityNote}
+                            {displayItem.craftDna.sustainabilityNote}
                           </p>
                         </div>
                         <div className="mt-4 space-y-2.5 border-t border-[#E9DDC8] pt-3">
@@ -2832,13 +3485,13 @@ export default function App() {
                               onClick={() => openProductDetail(item, false)}
                               className="text-xs font-semibold text-[#8B5E3C] hover:underline"
                             >
-                              Inspect Craft DNA →
+                              {t('home.inspectCraftDna')}
                             </button>
                           </div>
                           <div className="flex items-center justify-between gap-2">
                             {isOwnListing ? (
                               <span className="inline-flex items-center rounded-full border border-[#8B5E3C]/30 bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#8B5E3C]">
-                                Your Listing
+                                {t('common.yourListing')}
                               </span>
                             ) : (
                               <span />
@@ -2848,13 +3501,13 @@ export default function App() {
                               disabled={isOwnListing}
                               onClick={() => {
                                 if (handleAddToCart(item)) {
-                                  showToast('Added to Cart');
+                                  showToast(t('common.addedToCart'));
                                 }
                               }}
                               title={
                                 isOwnListing
-                                  ? 'You cannot add your own studio listing to cart'
-                                  : `Add ${item.title} to cart`
+                                  ? t('common.cannotAddOwnListing')
+                                  : t('common.addProductToCartAria', { title: item.title })
                               }
                               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                                 isOwnListing
@@ -2863,7 +3516,7 @@ export default function App() {
                               }`}
                             >
                               <ShoppingBag className="h-3.5 w-3.5" />
-                              <span>Add to Cart</span>
+                              <span>{t('common.addToCart')}</span>
                             </button>
                           </div>
                         </div>
@@ -2878,14 +3531,14 @@ export default function App() {
       )}
 
       {/* Clean Editorial Footer */}
-      <footer className="border-t border-[#DFD3BF] bg-[#F7F2E8] pb-16 sm:pb-10">
+      <footer className="border-t border-[#DFD3BF] bg-[#F7F2E8] pb-10">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-8 text-xs text-[#6C5E52] sm:px-6">
           <div>
             <span className="font-display text-base font-semibold text-[#3E342B]">
-              CraftMitra
+              {t('common.brandName')}
             </span>
             <span className="mx-2" aria-hidden="true">·</span>
-            <span>Direct Indian Handicrafts & Circular Craft Exchange</span>
+            <span>{t('common.tagline')}</span>
           </div>
           <div className="flex flex-wrap items-center gap-5">
             <button
@@ -2893,54 +3546,39 @@ export default function App() {
               onClick={() => openFullCatalog(false)}
               className="font-medium text-[#3E342B] hover:underline"
             >
-              All Crafts
+              {t('nav.allCrafts')}
             </button>
             <button
               type="button"
               onClick={() => navigateTo('all-artisans')}
               className="font-medium text-[#3E342B] hover:underline"
             >
-              Artisan Directory
+              {t('nav.artisanDirectory')}
             </button>
             <button
               type="button"
               onClick={() => setTrackingOpen(true)}
               className="font-medium text-[#3E342B] hover:underline"
             >
-              Track Orders ({orders.length})
+              {t('nav.trackOrdersCount', { count: orders.length })}
             </button>
             <button
               type="button"
               onClick={openArtisanDashboard}
               className="font-medium text-[#3E342B] hover:underline"
             >
-              Artisan Dashboard
+              {t('nav.artisanDashboard')}
             </button>
             <button
               type="button"
               onClick={() => openAuthModal({ tab: 'login', role: 'buyer' })}
               className="font-medium text-[#8B5E3C] hover:underline"
             >
-              Login / Register
+              {t('nav.loginRegister')}
             </button>
           </div>
         </div>
       </footer>
-
-      {/* Subtle Quick Demo Switcher Badge (Bottom-Right Corner) */}
-      <div className="fixed bottom-4 right-4 z-40">
-        <button
-          type="button"
-          onClick={handleQuickDemoToggle}
-          title="One-click evaluator toggle between Buyer Marketplace and Private Artisan Dashboard"
-          className="inline-flex items-center gap-2 rounded-full border border-[#DFD3BF] bg-white/95 px-3.5 py-2 text-xs font-semibold text-[#3E342B] shadow-lg backdrop-blur-sm transition-colors hover:border-[#8B5E3C]"
-        >
-          <span className="text-[11px] text-[#6C5E52]">Demo:</span>
-          <span className="text-[#8B5E3C]">
-            {isCurrentlyArtisanView ? 'Switch to Buyer View' : 'Switch to Artisan View'}
-          </span>
-        </button>
-      </div>
 
       {/* Global Drawers & Auth Modal */}
       <CartCheckoutDrawer
@@ -2949,7 +3587,7 @@ export default function App() {
         currentUser={currentUser}
         checkoutStepSignal={checkoutStepSignal}
         onRequireAuthForCheckout={() =>
-          requireAuth('Sign in to complete checkout', () => {
+          requireAuth(t('cart.signInToCheckoutPrompt'), () => {
             setCartOpen(true);
             setCheckoutStepSignal((n) => n + 1);
           })
@@ -2965,16 +3603,16 @@ export default function App() {
         isOpen={trackingOpen}
         orders={orders}
         customRequests={customRequests}
-        artisans={artisans}
+        artisans={displayArtisans}
         onClose={() => setTrackingOpen(false)}
       />
 
       <SavedDesignsDrawer
         isOpen={savedDesignsOpen}
         initialTab={savedDesignsInitialTab}
-        wishlistProducts={wishlistProducts}
+        wishlistProducts={displayWishlistProducts}
         designs={savedDesigns}
-        artisans={artisans}
+        artisans={displayArtisans}
         loggedInArtisanId={
           currentUser?.hasSellerAccess ? currentUser.artisanId : undefined
         }

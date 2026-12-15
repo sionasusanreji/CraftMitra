@@ -1,26 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bookmark,
   Box,
   Check,
   CheckCircle2,
   Clock,
+  Info,
   LampFloor,
   Layers,
   Loader2,
   MapPin,
+  MessageSquarePlus,
   Navigation,
   Palette,
   RotateCcw,
+  Send,
   ShoppingBag,
   Sparkles,
+  Undo2,
   UserCheck,
   Wand2,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { ConceptBlueprintView } from './ConceptBlueprintView';
 import { Craft3DViewer } from './Craft3DViewer';
 import { CraftArtwork } from './CraftArtwork';
+import { normalizeLanguageCode } from '../i18n/config';
+import {
+  ensureBlueprintTranslation,
+  getLocalizedBlueprint,
+} from '../lib/contentTranslationService';
 import { computeDesignConfigKey } from '../utils/designConfigKey';
+import { hasDrawableSvgGeometry, sanitizeConceptSvg } from '../utils/designSpecSchema';
 import {
   formatDistanceKm,
   getDistanceKm,
@@ -29,10 +42,12 @@ import {
 import type {
   Artisan,
   CraftCategory,
+  DesignBlueprint,
   PaymentMethod,
   SavedCustomDesign,
   StudioCraftId,
   StudioSizeId,
+  SupportedLanguage,
   SurfaceFinishType,
   ThreeDConfig,
   ThreeDMaterial,
@@ -42,6 +57,7 @@ import type {
 
 interface CustomStudioScratchViewProps {
   artisans: Artisan[];
+  localizedArtisans?: Artisan[];
   userLocation: UserLocation;
   currentUser?: UserSession | null;
   savedDesigns?: SavedCustomDesign[];
@@ -293,6 +309,10 @@ const TRADITIONAL_MOTIFS: MotifOption[] = [
   { id: 'ikat', label: 'Ikat Weave', priceAdderINR: 250 },
   { id: 'mandala', label: 'Mandala Medallion', priceAdderINR: 350 },
   { id: 'temple', label: 'Temple Border', priceAdderINR: 250 },
+  { id: 'floral', label: 'Floral Relief', priceAdderINR: 250 },
+  { id: 'geometric', label: 'Geometric Pattern', priceAdderINR: 200 },
+  { id: 'tribal', label: 'Tribal Linework', priceAdderINR: 250 },
+  { id: 'wave', label: 'Coastal Wave', priceAdderINR: 200 },
 ];
 
 const SIZE_OPTIONS: Array<{ id: StudioSizeId; multiplier: number; scale: number }> = [
@@ -301,44 +321,44 @@ const SIZE_OPTIONS: Array<{ id: StudioSizeId; multiplier: number; scale: number 
   { id: 'Large', multiplier: 1.28, scale: 1.24 },
 ];
 
-const AI_STYLE_PRESETS = [
-  {
-    label: 'Festive Brass & Crimson',
-    primaryHex: '#9E2A2B',
-    accentHex: '#B8860B',
-    finish: 'hammered_brass' as SurfaceFinishType,
-    motif: 'madhubani' as ThreeDMotif,
-    density: 1.2,
-    note: 'Festive Crimson Sindoor & Hammered Antique Brass accents with rich Madhubani lotus detailing.',
-  },
-  {
-    label: 'Earthy Minimalist',
-    primaryHex: '#D4B483',
-    accentHex: '#5C3A21',
-    finish: 'matte_clay' as SurfaceFinishType,
-    motif: 'none' as ThreeDMotif,
-    density: 1.0,
-    note: 'Grounded Sand Jute & Rosewood palette in tactile matte clay with clean unadorned proportions.',
-  },
-  {
-    label: 'Indigo Heritage',
-    primaryHex: '#264653',
-    accentHex: '#FAF6F0',
-    finish: 'raw_handloom' as SurfaceFinishType,
-    motif: 'jaipuri' as ThreeDMotif,
-    density: 1.3,
-    note: 'Deep natural Indigo & Ivory Khadi handloom finish overlaid with classic Jaipuri Block Print geometry.',
-  },
-  {
-    label: 'Peacock Kalamkari',
-    primaryHex: '#2A6F68',
-    accentHex: '#D4A017',
-    finish: 'glazed_ceramic' as SurfaceFinishType,
-    motif: 'kalamkari' as ThreeDMotif,
-    density: 1.1,
-    note: 'Lustrous Forest Peacock & Mustard Ochre accents featuring hand-drawn Kalamkari botanical vines.',
-  },
+const NATURAL_LANGUAGE_EXAMPLES = [
+  'Create a terracotta vase inspired by traditional Kerala architecture, with intricate floral patterns.',
+  'I want a wooden wall hanging shaped like a peacock, with traditional Indian detailing in emerald and antique gold.',
+  'Design a handwoven cotton tote bag with indigo geometric patterns and a minimalist finish.',
+  'A hammered brass table lamp with perforated temple arch cutouts and warm ambient glow.',
 ];
+
+const REFINEMENT_SUGGESTIONS = [
+  'Use emerald green and antique gold accents',
+  'Make the patterns more intricate',
+  'Increase the height to 40 cm',
+  'Switch finish to matte clay',
+];
+
+function inferSurfaceFinishFromConfig(cfg: ThreeDConfig): SurfaceFinishType {
+  if (cfg.surfaceFinish) return cfg.surfaceFinish;
+  switch (cfg.materialType) {
+    case 'brass':
+      return 'hammered_brass';
+    case 'terracotta':
+      return 'matte_clay';
+    case 'ceramic':
+    case 'recycled_glass':
+      return cfg.finishRoughness > 0.55 ? 'matte_clay' : 'glazed_ceramic';
+    case 'wood':
+      return cfg.finishRoughness > 0.55 ? 'raw_handloom' : 'polished_rosewood';
+    default:
+      return 'glazed_ceramic';
+  }
+}
+
+function mapShapeToSavedCraftId(shape: string): StudioCraftId {
+  if (shape === 'vase' || shape === 'bowl' || shape === 'plate') return 'vase';
+  if (shape === 'lamp') return 'lamp';
+  if (shape === 'textile' || shape === 'canvas') return 'textile';
+  if (shape === 'tote') return 'tote';
+  return 'sculpture';
+}
 
 function renderCraftIcon(id: StudioCraftId) {
   switch (id) {
@@ -441,6 +461,24 @@ function parseBriefTo3DSettings(
     updates.appliedLabels.push('Pot / Vase');
   }
 
+  // Strip structured finish/craft-title phrases before color matching so finish names
+  // like "Polished Rosewood" or craft titles like "Brass / Wood Sculpture" do not masquerade as colors.
+  const colorScanText = lower
+    .replace(/\bcrafted in [^,;.]*?\bfinish\b/gi, ' ')
+    .replace(
+      /\bin (?:matte clay|glazed ceramic|hammered brass|raw handloom weave|raw handloom|polished rosewood)\b/gi,
+      ' ',
+    )
+    .replace(/\bbrass\s*\/\s*wood\s*sculpture\b/gi, ' ');
+
+  // Detect explicit #RRGGBB hex codes in structured brief clauses (e.g. from custom color pickers)
+  const hexPrimaryMatch = briefText.match(
+    /(#[0-9a-f]{6})\s+(?:primary\s+body|primary|base)\b/i,
+  );
+  const hexAccentMatch = briefText.match(
+    /(#[0-9a-f]{6})\s+(?:accent\s+trim|accent|trim)\b/i,
+  );
+
   // 2. Color detection (primary + accent, ordered by appearance in text)
   const colorRules: Array<{ regex: RegExp; hex: string; label: string }> = [
     { regex: /\b(terracotta|rust|burnt sienna|clay red)\b/g, hex: '#C85A32', label: 'Terracotta' },
@@ -461,10 +499,13 @@ function parseBriefTo3DSettings(
   const foundColors: Array<{ index: number; hex: string; label: string; isAccentHint: boolean }> = [];
   for (const rule of colorRules) {
     let match: RegExpExecArray | null;
-    while ((match = rule.regex.exec(lower)) !== null) {
+    while ((match = rule.regex.exec(colorScanText)) !== null) {
       const start = match.index;
       const end = start + match[0].length;
-      const surrounding = lower.slice(Math.max(0, start - 20), Math.min(lower.length, end + 24));
+      const surrounding = colorScanText.slice(
+        Math.max(0, start - 20),
+        Math.min(colorScanText.length, end + 24),
+      );
       const isAccentHint = /\b(accent|trim|border|motif|tassel|detail|handle|rim)\b/.test(surrounding);
       if (!foundColors.some((c) => c.hex === rule.hex)) {
         foundColors.push({ index: start, hex: rule.hex, label: rule.label, isAccentHint });
@@ -491,6 +532,13 @@ function parseBriefTo3DSettings(
     updates.appliedLabels.push(`${primaryPick.label} / ${accentPick.label}`);
   }
 
+  if (hexPrimaryMatch?.[1]) {
+    updates.primaryHex = hexPrimaryMatch[1].toUpperCase();
+  }
+  if (hexAccentMatch?.[1]) {
+    updates.accentHex = hexAccentMatch[1].toUpperCase();
+  }
+
   // 3. Motif detection
   const motifRules: Array<{ regex: RegExp; motif: ThreeDMotif; label: string }> = [
     { regex: /\b(no motif|none|solid|plain|minimalist|unadorned)\b/, motif: 'none', label: 'None (Solid)' },
@@ -512,20 +560,21 @@ function parseBriefTo3DSettings(
     }
   }
 
-  // 4. Surface Finish detection
-  if (/\b(glossy|glazed|ceramic|porcelain|shiny|lustrous|enamel)\b/.test(lower)) {
+  // 4. Surface Finish detection (strip craft titles so "Brass / Wood Sculpture" doesn't override chosen finish)
+  const finishScanText = lower.replace(/\bbrass\s*\/\s*wood\s*sculpture\b/gi, ' ');
+  if (/\b(glazed ceramic|glossy|glazed|ceramic|porcelain|shiny|lustrous|enamel)\b/.test(finishScanText)) {
     updates.surfaceFinish = 'glazed_ceramic';
     updates.appliedLabels.push('Glazed Ceramic');
-  } else if (/\b(matte|unglazed|earthen|matte clay)\b/.test(lower)) {
+  } else if (/\b(matte clay|matte|unglazed|earthen)\b/.test(finishScanText)) {
     updates.surfaceFinish = 'matte_clay';
     updates.appliedLabels.push('Matte Clay');
-  } else if (/\b(hammered|brass|metal|metallic|dhokra|cast brass)\b/.test(lower)) {
+  } else if (/\b(hammered brass|hammered|brass|metal|metallic|dhokra|cast brass)\b/.test(finishScanText)) {
     updates.surfaceFinish = 'hammered_brass';
     updates.appliedLabels.push('Hammered Brass');
-  } else if (/\b(wood|wooden|rosewood|polished|lacquer|teak)\b/.test(lower)) {
+  } else if (/\b(polished rosewood|wood|wooden|rosewood|polished|lacquer|teak)\b/.test(finishScanText)) {
     updates.surfaceFinish = 'polished_rosewood';
     updates.appliedLabels.push('Polished Rosewood');
-  } else if (/\b(handloom|woven|weave|cotton|khadi|linen|raw)\b/.test(lower)) {
+  } else if (/\b(raw handloom|handloom|woven|weave|cotton|khadi|linen|raw)\b/.test(finishScanText)) {
     updates.surfaceFinish = 'raw_handloom';
     updates.appliedLabels.push('Raw Handloom Weave');
   }
@@ -608,9 +657,11 @@ function parseBriefTo3DSettings(
 
 function resolveArtisanForStudio(
   artisans: Artisan[],
-  craftId: StudioCraftId,
+  craftId: StudioCraftId | null,
+  craftCategory: CraftCategory | undefined,
   finishId: SurfaceFinishType,
   userLocation: UserLocation,
+  promptKeywordsText = '',
 ): { artisan: Artisan; distanceKm: number; reason: string } {
   const craftCriteria: Record<
     StudioCraftId,
@@ -657,6 +708,15 @@ function resolveArtisanForStudio(
     },
   };
 
+  const categoryKeywords: Record<CraftCategory, string[]> = {
+    Pottery: ['potter', 'ceramic', 'clay', 'terracotta', 'kiln', 'glaze'],
+    'Paintings & Drawings': ['paint', 'mural', 'madhubani', 'warli', 'gond', 'kalamkari', 'art'],
+    'Wood & Brass': ['wood', 'carv', 'brass', 'metal', 'dhokra', 'lacquer', 'inlay'],
+    Textiles: ['textile', 'loom', 'weave', 'cotton', 'silk', 'block', 'dye', 'tote'],
+    Gifts: ['gift', 'craft', 'artisan', 'decor', 'handcrafted'],
+    'Trash into Art': ['upcycl', 'reclaim', 'recycl', 'lamp', 'glass', 'scrap'],
+  };
+
   const finishKeywords: Record<SurfaceFinishType, string[]> = {
     glazed_ceramic: ['glaze', 'quartz', 'glass', 'ceramic', 'cobalt'],
     matte_clay: ['clay', 'terracotta', 'potter', 'earth'],
@@ -665,23 +725,37 @@ function resolveArtisanForStudio(
     raw_handloom: ['handloom', 'cotton', 'silk', 'dye', 'indigo', 'weave'],
   };
 
-  const criteria = craftCriteria[craftId];
+  const baseCriteria = craftId
+    ? craftCriteria[craftId]
+    : {
+        primaryCategory: craftCategory ?? 'Gifts',
+        secondaryCategory: undefined,
+        keywords: categoryKeywords[craftCategory ?? 'Gifts'] ?? [],
+        reason: craftCategory
+          ? `Matched for ${craftCategory} Craftsmanship`
+          : 'Matched for Custom Craft Expertise',
+      };
   const fKeywords = finishKeywords[finishId] ?? [];
+  const promptTokens = promptKeywordsText
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((w) => w.length >= 4)
+    .slice(0, 10);
 
   const scored = artisans.map((artisan) => {
     let specialtyScore = 0;
 
-    if (artisan.specialties.includes(criteria.primaryCategory)) {
+    if (artisan.specialties.includes(baseCriteria.primaryCategory)) {
       specialtyScore += 100;
     } else if (
-      criteria.secondaryCategory &&
-      artisan.specialties.includes(criteria.secondaryCategory)
+      baseCriteria.secondaryCategory &&
+      artisan.specialties.includes(baseCriteria.secondaryCategory)
     ) {
       specialtyScore += 55;
     }
 
     const profileText = `${artisan.craftTradition} ${artisan.bio}`.toLowerCase();
-    for (const kw of criteria.keywords) {
+    for (const kw of baseCriteria.keywords) {
       if (profileText.includes(kw)) {
         specialtyScore += 18;
       }
@@ -691,6 +765,11 @@ function resolveArtisanForStudio(
         specialtyScore += 12;
       }
     }
+    for (const tok of promptTokens) {
+      if (profileText.includes(tok)) {
+        specialtyScore += 10;
+      }
+    }
 
     const distanceKm = getDistanceKm(
       userLocation.lat,
@@ -698,7 +777,6 @@ function resolveArtisanForStudio(
       artisan.lat,
       artisan.lng,
     );
-    // Proximity boost favors closer workshops among qualified craft specialists
     const proximityBoost = Math.max(0, 35 - distanceKm / 45);
 
     return {
@@ -717,12 +795,33 @@ function resolveArtisanForStudio(
   return {
     artisan: top.artisan,
     distanceKm: top.distanceKm,
-    reason: criteria.reason,
+    reason: baseCriteria.reason,
   };
+}
+
+interface AiErrorState {
+  message: string;
+  code: string;
+  retryable: boolean;
+}
+
+interface RefinementTurn {
+  id: string;
+  role: 'buyer' | 'assistant';
+  text: string;
+  changedFields?: string[];
+}
+
+interface DesignSnapshot {
+  blueprint: DesignBlueprint;
+  threeDConfig: ThreeDConfig;
+  estimatedPriceINR: number | null;
+  leadTimeDays: number | null;
 }
 
 export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = ({
   artisans,
+  localizedArtisans,
   userLocation,
   currentUser = null,
   savedDesigns = [],
@@ -737,11 +836,40 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   onSubmitCustomOrder,
   onOpenOrderTracking,
 }) => {
-  // Step 1: Pick a Base Craft
-  const [selectedCraftId, setSelectedCraftId] = useState<StudioCraftId | null>(null);
+  const { t, i18n } = useTranslation();
+  const currentLanguage: SupportedLanguage =
+    normalizeLanguageCode(i18n.resolvedLanguage || i18n.language) ?? 'en';
+  const [blueprintTranslationVersion, setBlueprintTranslationVersion] = useState(0);
+  const displayArtisanById = useMemo(
+    () => new Map((localizedArtisans ?? artisans).map((a) => [a.id, a])),
+    [localizedArtisans, artisans],
+  );
+  // Natural-language AI Craft Studio state (primary flow)
+  const [designPrompt, setDesignPrompt] = useState('');
+  const [preferredCategory, setPreferredCategory] = useState<CraftCategory | ''>('');
+  const [materialPreference, setMaterialPreference] = useState('');
+  const [interpreting, setInterpreting] = useState(false);
+  const [interpretError, setInterpretError] = useState<AiErrorState | null>(null);
+  const [aiBlueprint, setAiBlueprint] = useState<DesignBlueprint | null>(null);
+  const [aiThreeDConfig, setAiThreeDConfig] = useState<ThreeDConfig | null>(null);
+  const [aiEstimatedPriceINR, setAiEstimatedPriceINR] = useState<number | null>(null);
+  const [aiLeadTimeDays, setAiLeadTimeDays] = useState<number | null>(null);
+  const [aiRecommendedArtisanId, setAiRecommendedArtisanId] = useState<string | null>(null);
 
-  // Step 2: Live 3D Customization State
+  // Multi-turn conversational refinement state
+  const [refineInput, setRefineInput] = useState('');
+  const [refining, setRefining] = useState(false);
+  const [refineError, setRefineError] = useState<AiErrorState | null>(null);
+  const [refinementHistory, setRefinementHistory] = useState<RefinementTurn[]>([]);
+  const [undoSnapshots, setUndoSnapshots] = useState<DesignSnapshot[]>([]);
+
+  // Optional base template selection
+  const [selectedCraftId, setSelectedCraftId] = useState<StudioCraftId | null>(null);
+  const [showTemplates, setShowTemplates] = useState(false);
+
+  // Live 3D / Blueprint customization controls
   const [primaryHex, setPrimaryHex] = useState('#C85A32');
+  const [secondaryHex, setSecondaryHex] = useState('#B8860B');
   const [accentHex, setAccentHex] = useState('#B8860B');
   const [surfaceFinish, setSurfaceFinish] = useState<SurfaceFinishType>('glazed_ceramic');
   const [motif, setMotif] = useState<ThreeDMotif>('jaipuri');
@@ -751,14 +879,13 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   const [customWidthScale, setCustomWidthScale] = useState<number | null>(null);
   const [customHeightScale, setCustomHeightScale] = useState<number | null>(null);
   const [lampGlowEnabled, setLampGlowEnabled] = useState(true);
+  const [hasManualFinishEdit, setHasManualFinishEdit] = useState(false);
 
-  // Step 3: Optional AI Design Assistant & Two-Way Production Brief
-  const [aiInput, setAiInput] = useState('');
-  const [aiStyling, setAiStyling] = useState(false);
+  // Two-Way Editable Artisan Production Brief
   const [productionBrief, setProductionBrief] = useState('');
   const [isBriefManuallyEdited, setIsBriefManuallyEdited] = useState(false);
   const [briefSyncStatus, setBriefSyncStatus] = useState<string | null>(null);
-  const aiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastBaselineBriefRef = useRef<string>('');
 
   // Step 4: Match Artisan & Quote (Hidden until user clicks Match with an Artisan)
   const [matchRevealed, setMatchRevealed] = useState(false);
@@ -791,17 +918,21 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   }, [currentUser]);
 
   useEffect(() => {
-    return () => {
-      if (aiTimerRef.current) clearTimeout(aiTimerRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
     if (!designToLoad) return;
     const craftTemplate =
       BASE_CRAFTS.find((c) => c.id === designToLoad.craftType) ?? BASE_CRAFTS[0];
+    setAiBlueprint(null);
+    setAiThreeDConfig(null);
+    setAiEstimatedPriceINR(null);
+    setAiLeadTimeDays(null);
+    setAiRecommendedArtisanId(designToLoad.artisanId ?? null);
+    setInterpretError(null);
+    setRefineError(null);
+    setRefinementHistory([]);
+    setUndoSnapshots([]);
     setSelectedCraftId(craftTemplate.id);
     setPrimaryHex(designToLoad.primaryColor);
+    setSecondaryHex(designToLoad.accentColor);
     setAccentHex(designToLoad.accentColor);
     setSurfaceFinish(designToLoad.finish);
     setMotif(designToLoad.motif);
@@ -826,6 +957,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
       setCustomHeightScale(null);
     }
     setIsBriefManuallyEdited(true);
+    lastBaselineBriefRef.current = designToLoad.productionBrief;
     setProductionBrief(designToLoad.productionBrief);
     setBriefSyncStatus(`Loaded saved design: ${designToLoad.title}`);
     setMatchRevealed(false);
@@ -838,6 +970,8 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
     () => BASE_CRAFTS.find((c) => c.id === selectedCraftId) ?? null,
     [selectedCraftId],
   );
+
+  const hasActiveDesign = Boolean(selectedCraft || (aiBlueprint && aiThreeDConfig));
 
   const finishOption = useMemo(
     () => SURFACE_FINISH_OPTIONS.find((f) => f.id === surfaceFinish) ?? SURFACE_FINISH_OPTIONS[0],
@@ -855,11 +989,81 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   );
 
   const activeDimensionsText = useMemo(() => {
+    if (aiBlueprint) {
+      return customDimensions || aiBlueprint.dimensionsText;
+    }
     if (!selectedCraft) return '';
     return customDimensions || selectedCraft.dimensionsBySize[size];
-  }, [customDimensions, selectedCraft, size]);
+  }, [aiBlueprint, customDimensions, selectedCraft, size]);
+
+  const activeBlueprint: DesignBlueprint | null = useMemo(() => {
+    if (!aiBlueprint) return null;
+
+    if (aiBlueprint.previewMode === 'concept_visual') {
+      return {
+        ...aiBlueprint,
+        dimensionsText: activeDimensionsText || aiBlueprint.dimensionsText,
+        artisanInstructions: productionBrief.trim() || aiBlueprint.artisanInstructions,
+      };
+    }
+
+    return {
+      ...aiBlueprint,
+      primaryHex,
+      secondaryHex,
+      accentHex,
+      primaryColorName:
+        primaryHex.toLowerCase() === aiBlueprint.primaryHex.toLowerCase()
+          ? aiBlueprint.primaryColorName
+          : getColorName(primaryHex),
+      secondaryColorName:
+        secondaryHex.toLowerCase() === aiBlueprint.secondaryHex.toLowerCase()
+          ? aiBlueprint.secondaryColorName
+          : getColorName(secondaryHex),
+      dimensionsText: activeDimensionsText || aiBlueprint.dimensionsText,
+      artisanInstructions: productionBrief.trim() || aiBlueprint.artisanInstructions,
+    };
+  }, [
+    activeDimensionsText,
+    aiBlueprint,
+    accentHex,
+    primaryHex,
+    productionBrief,
+    secondaryHex,
+  ]);
 
   const liveThreeDConfig: ThreeDConfig | null = useMemo(() => {
+    if (aiThreeDConfig) {
+      const sizeAdjustedHeight =
+        customHeightScale ??
+        clampStudioScale(aiThreeDConfig.heightScale * (size === 'Medium' ? 1 : sizeOption.scale));
+      const sizeAdjustedWidth =
+        customWidthScale ??
+        clampStudioScale(aiThreeDConfig.widthScale * (size === 'Medium' ? 1 : sizeOption.scale));
+      return {
+        ...aiThreeDConfig,
+        materialType: hasManualFinishEdit ? finishOption.materialType : aiThreeDConfig.materialType,
+        patternMotif: motif,
+        primaryHex,
+        secondaryHex,
+        accentHex,
+        heightScale: sizeAdjustedHeight,
+        widthScale: sizeAdjustedWidth,
+        finishRoughness: hasManualFinishEdit
+          ? finishOption.roughness
+          : aiThreeDConfig.finishRoughness,
+        finishMetalness: hasManualFinishEdit
+          ? finishOption.metalness
+          : aiThreeDConfig.finishMetalness,
+        patternDensity,
+        surfaceFinish: hasManualFinishEdit
+          ? surfaceFinish
+          : (aiThreeDConfig.surfaceFinish ?? surfaceFinish),
+        lampGlowEnabled,
+        ...(activeBlueprint ? { designBlueprint: activeBlueprint } : {}),
+      };
+    }
+
     if (!selectedCraft) return null;
     return {
       shape: selectedCraft.id,
@@ -875,38 +1079,75 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
       patternDensity,
       surfaceFinish,
       lampGlowEnabled,
+      previewMode: 'editable_3d',
     };
   }, [
     accentHex,
+    activeBlueprint,
+    aiThreeDConfig,
     customHeightScale,
     customWidthScale,
     finishOption.materialType,
     finishOption.metalness,
     finishOption.roughness,
+    hasManualFinishEdit,
     lampGlowEnabled,
     motif,
     patternDensity,
     primaryHex,
+    secondaryHex,
     selectedCraft,
+    size,
     sizeOption.scale,
     surfaceFinish,
   ]);
 
-  // Auto-update Production Brief ONLY when the user has not manually edited or synced a custom brief
+  const activeCraftTitle = useMemo(() => {
+    if (activeBlueprint) return activeBlueprint.title;
+    if (selectedCraft) return `Custom ${size} ${selectedCraft.label}`;
+    return 'Custom Craft Design';
+  }, [activeBlueprint, selectedCraft, size]);
+
   useEffect(() => {
-    if (!selectedCraft || isBriefManuallyEdited) return;
-    setProductionBrief(
-      buildProductionBrief(
-        selectedCraft,
-        primaryHex,
-        accentHex,
-        finishOption.label,
-        motifOption.label,
-        size,
-      ),
+    void ensureBlueprintTranslation({
+      blueprint: activeBlueprint,
+      lang: currentLanguage,
+      onUpdated: () => setBlueprintTranslationVersion((v) => v + 1),
+    });
+  }, [activeBlueprint, currentLanguage]);
+
+  const displayBlueprint = useMemo(
+    () => (activeBlueprint ? getLocalizedBlueprint(activeBlueprint, currentLanguage) : null),
+    [activeBlueprint, currentLanguage, blueprintTranslationVersion],
+  );
+
+  const displayCraftTitle = useMemo(() => {
+    if (displayBlueprint) return displayBlueprint.title;
+    return activeCraftTitle;
+  }, [displayBlueprint, activeCraftTitle]);
+
+  const activeCategory: CraftCategory = useMemo(() => {
+    if (activeBlueprint) return activeBlueprint.craftCategory;
+    if (selectedCraft) return selectedCraft.category;
+    return 'Gifts';
+  }, [activeBlueprint, selectedCraft]);
+
+  // Auto-update Production Brief ONLY when using a template and user hasn't manually edited/synced
+  useEffect(() => {
+    if (aiBlueprint || !selectedCraft || isBriefManuallyEdited) return;
+    const nextBrief = buildProductionBrief(
+      selectedCraft,
+      primaryHex,
+      accentHex,
+      finishOption.label,
+      motifOption.label,
+      size,
     );
+    lastBaselineBriefRef.current = nextBrief;
+    setProductionBrief(nextBrief);
   }, [
     accentHex,
+    aiBlueprint,
     finishOption.label,
     isBriefManuallyEdited,
     motifOption.label,
@@ -916,8 +1157,9 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   ]);
 
   const effectiveBrief = useMemo(() => {
-    if (!selectedCraft) return '';
     if (productionBrief.trim()) return productionBrief;
+    if (activeBlueprint) return activeBlueprint.artisanInstructions;
+    if (!selectedCraft) return '';
     return buildProductionBrief(
       selectedCraft,
       primaryHex,
@@ -928,6 +1170,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
     );
   }, [
     accentHex,
+    activeBlueprint,
     finishOption.label,
     motifOption.label,
     primaryHex,
@@ -937,6 +1180,10 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   ]);
 
   const dynamicQuoteINR = useMemo(() => {
+    if (aiBlueprint && aiEstimatedPriceINR) {
+      const scaled = aiEstimatedPriceINR * sizeOption.multiplier;
+      return Math.max(500, Math.round(scaled / 50) * 50);
+    }
     if (!selectedCraft) return 0;
     const raw =
       (selectedCraft.basePriceINR +
@@ -944,12 +1191,32 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
         motifOption.priceAdderINR) *
       sizeOption.multiplier;
     return Math.round(raw / 50) * 50;
-  }, [finishOption.priceAdderINR, motifOption.priceAdderINR, selectedCraft, sizeOption.multiplier]);
+  }, [
+    aiBlueprint,
+    aiEstimatedPriceINR,
+    finishOption.priceAdderINR,
+    motifOption.priceAdderINR,
+    selectedCraft,
+    sizeOption.multiplier,
+  ]);
+
+  const activeTimelineLabel = useMemo(() => {
+    if (aiLeadTimeDays) {
+      return `${aiLeadTimeDays}–${aiLeadTimeDays + 3} days bespoke crafting`;
+    }
+    if (selectedCraft) return selectedCraft.timelineBySize[size];
+    return '7–12 days artisanal crafting';
+  }, [aiLeadTimeDays, selectedCraft, size]);
 
   const matchedArtisan = useMemo(() => {
     if (!matchRevealed || !selectedArtisanId) return null;
     return artisans.find((a) => a.id === selectedArtisanId) ?? artisans[0] ?? null;
   }, [artisans, matchRevealed, selectedArtisanId]);
+
+  const displayMatchedArtisan = useMemo(() => {
+    if (!matchedArtisan) return null;
+    return displayArtisanById.get(matchedArtisan.id) ?? matchedArtisan;
+  }, [matchedArtisan, displayArtisanById]);
 
   const matchedDistanceKm = useMemo(() => {
     if (!matchedArtisan) return 0;
@@ -962,27 +1229,355 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   }, [matchedArtisan, userLocation.lat, userLocation.lng]);
 
   useEffect(() => {
-    if (!matchRevealed || !selectedCraft || artisanManuallySwitched) return;
+    if (!matchRevealed || !hasActiveDesign || artisanManuallySwitched) return;
+    if (aiRecommendedArtisanId && artisans.some((a) => a.id === aiRecommendedArtisanId)) {
+      const rec = artisans.find((a) => a.id === aiRecommendedArtisanId)!;
+      setSelectedArtisanId(rec.id);
+      setMatchReason(`AI Workshop Match · ${rec.craftTradition}`);
+      return;
+    }
     const resolved = resolveArtisanForStudio(
       artisans,
-      selectedCraft.id,
+      selectedCraft?.id ?? null,
+      activeCategory,
       surfaceFinish,
       userLocation,
+      `${activeBlueprint?.suggestedMaterial ?? ''} ${activeBlueprint?.handicraftType ?? ''}`,
     );
     setSelectedArtisanId(resolved.artisan.id);
     setMatchReason(resolved.reason);
   }, [
-    artisans,
+    activeBlueprint?.handicraftType,
+    activeBlueprint?.suggestedMaterial,
+    activeCategory,
+    aiRecommendedArtisanId,
     artisanManuallySwitched,
+    artisans,
+    hasActiveDesign,
     matchRevealed,
     selectedCraft,
     surfaceFinish,
     userLocation,
   ]);
 
+  const applyAiDesignToControls = (
+    blueprint: DesignBlueprint,
+    threeDConfig: ThreeDConfig,
+    estimatedPriceINR: number | null,
+    leadTimeDays: number | null,
+  ) => {
+    setSelectedCraftId(null);
+    setAiBlueprint(blueprint);
+    setAiThreeDConfig(threeDConfig);
+    setAiEstimatedPriceINR(estimatedPriceINR);
+    setAiLeadTimeDays(leadTimeDays);
+    setPrimaryHex(threeDConfig.primaryHex);
+    setSecondaryHex(threeDConfig.secondaryHex);
+    setAccentHex(threeDConfig.accentHex);
+    setSurfaceFinish(inferSurfaceFinishFromConfig(threeDConfig));
+    setMotif(threeDConfig.patternMotif);
+    setPatternDensity(threeDConfig.patternDensity ?? 1.1);
+    setSize('Medium');
+    setCustomDimensions(blueprint.dimensionsText);
+    setCustomWidthScale(threeDConfig.widthScale);
+    setCustomHeightScale(threeDConfig.heightScale);
+    setLampGlowEnabled(threeDConfig.lampGlowEnabled ?? true);
+    setHasManualFinishEdit(false);
+    lastBaselineBriefRef.current = blueprint.artisanInstructions;
+    setIsBriefManuallyEdited(true);
+    setBriefSyncStatus(null);
+    setProductionBrief(blueprint.artisanInstructions);
+  };
+
+  const buildSyntheticBlueprintFromTemplate = (): {
+    blueprint: DesignBlueprint;
+    threeDConfig: ThreeDConfig;
+  } | null => {
+    if (activeBlueprint && liveThreeDConfig) {
+      return { blueprint: activeBlueprint, threeDConfig: liveThreeDConfig };
+    }
+    if (!selectedCraft || !liveThreeDConfig) return null;
+    const blueprint: DesignBlueprint = {
+      title: `Custom ${size} ${selectedCraft.label}`,
+      description: effectiveBrief,
+      handicraftType: selectedCraft.label,
+      craftCategory: selectedCraft.category,
+      suggestedMaterial: finishOption.label,
+      finishAndTexture: finishOption.label,
+      dimensionsText: activeDimensionsText,
+      primaryColorName: getColorName(primaryHex),
+      secondaryColorName: getColorName(accentHex),
+      primaryHex,
+      secondaryHex: accentHex,
+      accentHex,
+      patternsAndDetails: motif === 'none' ? [] : [motifOption.label],
+      traditionalInfluences: motif === 'none' ? [] : [motifOption.label],
+      artisanInstructions: effectiveBrief,
+      previewMode: liveThreeDConfig.previewMode ?? 'editable_3d',
+      previewReason: 'Parametric template starting point.',
+      originalPrompt: effectiveBrief,
+    };
+    return { blueprint, threeDConfig: liveThreeDConfig };
+  };
+
+  const handleInterpretPrompt = async (e?: React.FormEvent, promptOverride?: string) => {
+    if (e) e.preventDefault();
+    if (interpreting) return;
+
+    const targetPrompt = (promptOverride ?? designPrompt).trim();
+    if (targetPrompt.length < 3) {
+      setInterpretError({
+        message: 'Please describe your craft idea in at least a few words.',
+        code: 'INVALID_INPUT',
+        retryable: false,
+      });
+      return;
+    }
+
+    setInterpreting(true);
+    setInterpretError(null);
+    setRefineError(null);
+    setSubmitSuccess(null);
+    setSubmitError(null);
+
+    try {
+      const response = await fetch('/api/ai/design/interpret', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: targetPrompt,
+          preferredCategory: preferredCategory || undefined,
+          materialPreference: materialPreference.trim() || undefined,
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+        retryable?: boolean;
+        blueprint?: DesignBlueprint;
+        threeDConfig?: ThreeDConfig;
+        estimatedPriceINR?: number;
+        leadTimeDays?: number;
+        recommendedArtisanId?: string;
+      };
+
+      if (!response.ok || !payload.blueprint || !payload.threeDConfig) {
+        const code = payload.code || (response.status === 429 ? 'QUOTA_EXHAUSTED' : 'AI_FAILED');
+        setInterpretError({
+          message:
+            payload.error ||
+            'Unable to interpret your design right now. Any existing design was preserved.',
+          code,
+          retryable: code !== 'QUOTA_EXHAUSTED' && payload.retryable !== false,
+        });
+        return;
+      }
+
+      if (
+        payload.blueprint.previewMode === 'concept_visual' &&
+        !hasDrawableSvgGeometry(sanitizeConceptSvg(payload.blueprint.conceptSvg))
+      ) {
+        setInterpretError({
+          message:
+            'The conceptual SVG illustration could not be generated cleanly. Your existing design was preserved — please retry.',
+          code: 'INVALID_AI_RESPONSE',
+          retryable: true,
+        });
+        return;
+      }
+
+      setUndoSnapshots([]);
+      setMatchRevealed(false);
+      setArtisanManuallySwitched(false);
+      setAiRecommendedArtisanId(payload.recommendedArtisanId ?? null);
+      applyAiDesignToControls(
+        payload.blueprint,
+        payload.threeDConfig,
+        typeof payload.estimatedPriceINR === 'number' ? payload.estimatedPriceINR : 3200,
+        typeof payload.leadTimeDays === 'number' ? payload.leadTimeDays : 10,
+      );
+      setRefinementHistory([
+        {
+          id: `turn-${Date.now()}-buyer`,
+          role: 'buyer',
+          text: targetPrompt,
+        },
+        {
+          id: `turn-${Date.now()}-ai`,
+          role: 'assistant',
+          text: `Created "${payload.blueprint.title}" (${
+            payload.blueprint.previewMode === 'concept_visual'
+              ? 'Conceptual Craft Illustration'
+              : 'Interactive 3D Preview'
+          }).`,
+          changedFields: [
+            payload.blueprint.craftCategory,
+            payload.blueprint.suggestedMaterial,
+            payload.blueprint.dimensionsText,
+          ],
+        },
+      ]);
+    } catch {
+      setInterpretError({
+        message: 'Network error while contacting CraftMitra AI. Any current design was preserved.',
+        code: 'NETWORK_ERROR',
+        retryable: true,
+      });
+    } finally {
+      setInterpreting(false);
+    }
+  };
+
+  const handleRefineDesign = async (instructionOverride?: string) => {
+    if (refining) return;
+    const instruction = (instructionOverride ?? refineInput).trim();
+    if (instruction.length < 2) {
+      setRefineError({
+        message: 'Enter a specific refinement instruction (e.g., "use forest green and gold").',
+        code: 'INVALID_INPUT',
+        retryable: false,
+      });
+      return;
+    }
+
+    const currentSnapshot = buildSyntheticBlueprintFromTemplate();
+    if (!currentSnapshot) return;
+
+    setRefining(true);
+    setRefineError(null);
+    setSubmitSuccess(null);
+
+    try {
+      const response = await fetch('/api/ai/design/refine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instruction,
+          currentBlueprint: currentSnapshot.blueprint,
+          currentThreeDConfig: currentSnapshot.threeDConfig,
+          history: refinementHistory.slice(-6).map((t) => ({ role: t.role, text: t.text })),
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+        retryable?: boolean;
+        assistantSummary?: string;
+        blueprint?: DesignBlueprint;
+        threeDConfig?: ThreeDConfig;
+        changedFields?: string[];
+        estimatedPriceINR?: number;
+      };
+
+      if (!response.ok || !payload.blueprint || !payload.threeDConfig) {
+        const code = payload.code || (response.status === 429 ? 'QUOTA_EXHAUSTED' : 'AI_FAILED');
+        setRefineError({
+          message:
+            payload.error ||
+            'Refinement failed. Your current design specifications remain unchanged.',
+          code,
+          retryable: code !== 'QUOTA_EXHAUSTED' && payload.retryable !== false,
+        });
+        return;
+      }
+
+      if (
+        payload.blueprint.previewMode === 'concept_visual' &&
+        !hasDrawableSvgGeometry(sanitizeConceptSvg(payload.blueprint.conceptSvg))
+      ) {
+        setRefineError({
+          message:
+            'The updated conceptual illustration was invalid. Your current design specifications remain unchanged — please retry.',
+          code: 'INVALID_AI_RESPONSE',
+          retryable: true,
+        });
+        return;
+      }
+
+      setUndoSnapshots((prev) => [
+        ...prev.slice(-4),
+        {
+          blueprint: currentSnapshot.blueprint,
+          threeDConfig: currentSnapshot.threeDConfig,
+          estimatedPriceINR: aiEstimatedPriceINR,
+          leadTimeDays: aiLeadTimeDays,
+        },
+      ]);
+
+      const nextPrice =
+        typeof payload.estimatedPriceINR === 'number'
+          ? payload.estimatedPriceINR
+          : aiEstimatedPriceINR ?? (dynamicQuoteINR || null);
+
+      applyAiDesignToControls(
+        payload.blueprint,
+        payload.threeDConfig,
+        nextPrice,
+        aiLeadTimeDays,
+      );
+
+      if (!instructionOverride) setRefineInput('');
+      setRefinementHistory((prev) => [
+        ...prev,
+        {
+          id: `turn-${Date.now()}-buyer`,
+          role: 'buyer',
+          text: instruction,
+        },
+        {
+          id: `turn-${Date.now()}-ai`,
+          role: 'assistant',
+          text: payload.assistantSummary || 'Updated requested design properties.',
+          changedFields: Array.isArray(payload.changedFields) ? payload.changedFields : [],
+        },
+      ]);
+    } catch {
+      setRefineError({
+        message: 'Network error during refinement. Your current design was preserved.',
+        code: 'NETWORK_ERROR',
+        retryable: true,
+      });
+    } finally {
+      setRefining(false);
+    }
+  };
+
+  const handleUndoRefinement = () => {
+    const last = undoSnapshots[undoSnapshots.length - 1];
+    if (!last) return;
+    setUndoSnapshots((prev) => prev.slice(0, -1));
+    applyAiDesignToControls(
+      last.blueprint,
+      last.threeDConfig,
+      last.estimatedPriceINR,
+      last.leadTimeDays,
+    );
+    setRefineError(null);
+    setRefinementHistory((prev) => [
+      ...prev,
+      {
+        id: `turn-${Date.now()}-undo`,
+        role: 'assistant',
+        text: 'Reverted to the previous design snapshot.',
+      },
+    ]);
+  };
+
   const handleSelectBaseCraft = (craft: BaseCraftTemplate) => {
+    setAiBlueprint(null);
+    setAiThreeDConfig(null);
+    setAiEstimatedPriceINR(null);
+    setAiLeadTimeDays(null);
+    setAiRecommendedArtisanId(null);
+    setInterpretError(null);
+    setRefineError(null);
+    setRefinementHistory([]);
+    setUndoSnapshots([]);
     setSelectedCraftId(craft.id);
     setPrimaryHex(craft.defaultPrimaryHex);
+    setSecondaryHex(craft.defaultAccentHex);
     setAccentHex(craft.defaultAccentHex);
     setSurfaceFinish(craft.defaultFinish);
     setMotif(craft.defaultMotif);
@@ -992,6 +1587,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
     setCustomWidthScale(null);
     setCustomHeightScale(null);
     setLampGlowEnabled(true);
+    setHasManualFinishEdit(false);
     setIsBriefManuallyEdited(false);
     setBriefSyncStatus(null);
     setMatchRevealed(false);
@@ -1001,187 +1597,155 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   };
 
   const handleSyncBriefTo3D = () => {
-    if (!selectedCraft) return;
-    const parsed = parseBriefTo3DSettings(productionBrief, selectedCraft.id);
+    const syncCraftId: StudioCraftId =
+      selectedCraft?.id ?? mapShapeToSavedCraftId(liveThreeDConfig?.shape || 'vase');
+    const syncTemplate = selectedCraft ?? BASE_CRAFTS.find((c) => c.id === syncCraftId) ?? BASE_CRAFTS[0];
+    if (!hasActiveDesign) return;
+    if (liveThreeDConfig?.previewMode === 'concept_visual') {
+      setBriefSyncStatus(
+        t('studio.briefSavedConceptStatus'),
+      );
+      return;
+    }
+
+    const prevParsed = lastBaselineBriefRef.current
+      ? parseBriefTo3DSettings(lastBaselineBriefRef.current, syncCraftId)
+      : null;
+    const parsed = parseBriefTo3DSettings(productionBrief, syncCraftId);
     setIsBriefManuallyEdited(true);
 
-    const targetCraft =
-      (parsed.craftId ? BASE_CRAFTS.find((c) => c.id === parsed.craftId) : null) ??
-      selectedCraft;
-    const nextSize = parsed.size ?? size;
+    const craftChanged = Boolean(
+      selectedCraft && parsed.craftId && (!prevParsed || parsed.craftId !== prevParsed.craftId),
+    );
+    const primaryChanged = Boolean(
+      parsed.primaryHex && (!prevParsed || parsed.primaryHex !== prevParsed.primaryHex),
+    );
+    const accentChanged = Boolean(
+      parsed.accentHex && (!prevParsed || parsed.accentHex !== prevParsed.accentHex),
+    );
+    const finishChanged = Boolean(
+      parsed.surfaceFinish && (!prevParsed || parsed.surfaceFinish !== prevParsed.surfaceFinish),
+    );
+    const motifChanged = Boolean(
+      parsed.motif && (!prevParsed || parsed.motif !== prevParsed.motif),
+    );
+    const dimsChanged = Boolean(
+      parsed.hasExplicitSizeOrDimensions &&
+        (!prevParsed ||
+          parsed.dimensionsLabel !== prevParsed.dimensionsLabel ||
+          parsed.size !== prevParsed.size ||
+          parsed.widthScale !== prevParsed.widthScale ||
+          parsed.heightScale !== prevParsed.heightScale),
+    );
 
-    if (parsed.craftId) setSelectedCraftId(parsed.craftId);
-    if (parsed.primaryHex) setPrimaryHex(parsed.primaryHex);
-    if (parsed.accentHex) setAccentHex(parsed.accentHex);
-    if (parsed.surfaceFinish) setSurfaceFinish(parsed.surfaceFinish);
-    if (parsed.motif) setMotif(parsed.motif);
-    if (parsed.size) setSize(parsed.size);
+    const targetCraft =
+      (craftChanged && parsed.craftId
+        ? BASE_CRAFTS.find((c) => c.id === parsed.craftId)
+        : null) ?? syncTemplate;
+    const nextSize = dimsChanged && parsed.size ? parsed.size : size;
+
+    const changedLabels: string[] = [];
+    if (craftChanged && parsed.craftId) {
+      setSelectedCraftId(parsed.craftId);
+      changedLabels.push(targetCraft.label);
+    }
+    if (primaryChanged && parsed.primaryHex) {
+      setPrimaryHex(parsed.primaryHex);
+      changedLabels.push(getColorName(parsed.primaryHex));
+    }
+    if (accentChanged && parsed.accentHex) {
+      setAccentHex(parsed.accentHex);
+      changedLabels.push(`${getColorName(parsed.accentHex)} Accent`);
+    }
+    if (finishChanged && parsed.surfaceFinish) {
+      setSurfaceFinish(parsed.surfaceFinish);
+      setHasManualFinishEdit(true);
+      const fOpt = SURFACE_FINISH_OPTIONS.find((f) => f.id === parsed.surfaceFinish);
+      if (fOpt) changedLabels.push(fOpt.label);
+    }
+    if (motifChanged && parsed.motif) {
+      setMotif(parsed.motif);
+      const mOpt = TRADITIONAL_MOTIFS.find((m) => m.id === parsed.motif);
+      if (mOpt) changedLabels.push(mOpt.label);
+    }
+    if (dimsChanged && parsed.size) {
+      setSize(parsed.size);
+    }
 
     let updatedDims = customDimensions;
-    if (parsed.dimensionsLabel) {
+    if (dimsChanged && parsed.dimensionsLabel) {
       updatedDims = parsed.dimensionsLabel;
       setCustomDimensions(parsed.dimensionsLabel);
       setCustomWidthScale(parsed.widthScale ?? null);
       setCustomHeightScale(parsed.heightScale ?? null);
-    } else if (parsed.hasExplicitSizeOrDimensions || parsed.craftId) {
+      changedLabels.push(updatedDims);
+    } else if (dimsChanged || craftChanged) {
       updatedDims = targetCraft.dimensionsBySize[nextSize];
       setCustomDimensions(updatedDims);
       setCustomWidthScale(null);
       setCustomHeightScale(null);
+      changedLabels.push(updatedDims);
     }
 
-    if (parsed.appliedLabels.length > 0) {
-      const labels = [...parsed.appliedLabels];
-      if (!labels.includes(updatedDims)) {
-        labels.push(updatedDims);
-      }
-      setBriefSyncStatus(`Synced to 3D: ${labels.join(' · ')}`);
+    lastBaselineBriefRef.current = productionBrief;
+
+    if (changedLabels.length > 0) {
+      setBriefSyncStatus(`Synced to preview: ${changedLabels.join(' · ')}`);
+    } else if (parsed.appliedLabels.length > 0) {
+      setBriefSyncStatus('Preview already matches this brief.');
     } else {
       setBriefSyncStatus(
-        'No matching 3D keywords found — try craft type, dimensions (e.g. 70 cm H × 45 cm Ø, 5x3 ft, 18 inches), color, motif, finish, or size words.',
+        'No matching dimension/style tokens found — use the Conversational AI Refinement box for natural-language edits.',
       );
     }
-  };
-
-  const applyAiPresetOrPrompt = async (style: {
-    primaryHex: string;
-    accentHex: string;
-    finish: SurfaceFinishType;
-    motif: ThreeDMotif;
-    density: number;
-    size?: StudioSizeId;
-    note: string;
-  }) => {
-    if (!selectedCraft || aiStyling) return;
-    setAiStyling(true);
-    try {
-      await new Promise<void>((resolve) => {
-        aiTimerRef.current = setTimeout(() => {
-          aiTimerRef.current = null;
-          resolve();
-        }, 350);
-      });
-
-      const nextSize = style.size ?? size;
-      const nextFinish =
-        SURFACE_FINISH_OPTIONS.find((f) => f.id === style.finish) ?? finishOption;
-      const nextMotif =
-        TRADITIONAL_MOTIFS.find((m) => m.id === style.motif) ?? motifOption;
-
-      setPrimaryHex(style.primaryHex);
-      setAccentHex(style.accentHex);
-      setSurfaceFinish(style.finish);
-      setMotif(style.motif);
-      setPatternDensity(style.density);
-      if (style.size) {
-        setSize(style.size);
-        setCustomDimensions(selectedCraft.dimensionsBySize[style.size]);
-        setCustomWidthScale(null);
-        setCustomHeightScale(null);
-      }
-
-      setIsBriefManuallyEdited(true);
-      setBriefSyncStatus(null);
-      setProductionBrief(
-        `${style.note} Spec: ${nextSize} ${selectedCraft.label} (${selectedCraft.dimensionsBySize[nextSize]}) in ${nextFinish.label} with ${getColorName(style.primaryHex)} base, ${getColorName(style.accentHex)} trim, and ${nextMotif.label} motif.`,
-      );
-    } finally {
-      setAiStyling(false);
-    }
-  };
-
-  const handleApplyAiPrompt = async () => {
-    if (!selectedCraft) return;
-    const lower = aiInput.toLowerCase().trim();
-    if (!lower) {
-      await applyAiPresetOrPrompt(AI_STYLE_PRESETS[0]);
-      return;
-    }
-
-    let nextPrimary = primaryHex;
-    let nextAccent = accentHex;
-    let nextFinish: SurfaceFinishType = surfaceFinish;
-    let nextMotif: ThreeDMotif = motif;
-    let nextDensity = patternDensity;
-    let nextSize: StudioSizeId | undefined;
-
-    if (lower.includes('indigo') || lower.includes('blue') || lower.includes('jaipur')) {
-      nextPrimary = '#264653';
-      nextAccent = lower.includes('gold') || lower.includes('brass') ? '#B8860B' : '#FAF6F0';
-      nextMotif = 'jaipuri';
-      nextFinish = 'raw_handloom';
-    } else if (lower.includes('minimal') || lower.includes('earthy') || lower.includes('jute')) {
-      nextPrimary = '#D4B483';
-      nextAccent = '#5C3A21';
-      nextMotif = 'none';
-      nextFinish = 'matte_clay';
-    } else if (lower.includes('festive') || lower.includes('crimson') || lower.includes('brass') || lower.includes('royal')) {
-      nextPrimary = '#9E2A2B';
-      nextAccent = '#B8860B';
-      nextMotif = 'mandala';
-      nextFinish = 'hammered_brass';
-    } else if (lower.includes('peacock') || lower.includes('kalamkari') || lower.includes('forest')) {
-      nextPrimary = '#2A6F68';
-      nextAccent = '#D4A017';
-      nextMotif = 'kalamkari';
-      nextFinish = 'glazed_ceramic';
-    } else if (lower.includes('copper') || lower.includes('terracotta')) {
-      nextPrimary = '#C85A32';
-      nextAccent = '#B87333';
-      nextFinish = 'matte_clay';
-    }
-
-    if (lower.includes('warli')) nextMotif = 'warli';
-    else if (lower.includes('madhubani')) nextMotif = 'madhubani';
-    else if (lower.includes('paisley') || lower.includes('kairi')) nextMotif = 'paisley';
-    else if (lower.includes('gond')) nextMotif = 'gond';
-    else if (lower.includes('ikat')) nextMotif = 'ikat';
-    else if (lower.includes('mandala')) nextMotif = 'mandala';
-    else if (lower.includes('temple')) nextMotif = 'temple';
-
-    if (lower.includes('dense') || lower.includes('intricate')) nextDensity = 1.6;
-    else if (lower.includes('large')) nextSize = 'Large';
-    else if (lower.includes('small') || lower.includes('compact')) nextSize = 'Small';
-
-    await applyAiPresetOrPrompt({
-      primaryHex: nextPrimary,
-      accentHex: nextAccent,
-      finish: nextFinish,
-      motif: nextMotif,
-      density: nextDensity,
-      size: nextSize,
-      note: `AI Styled from "${aiInput.trim()}":`,
-    });
   };
 
   const handleMatchWithArtisan = () => {
-    if (!selectedCraft) return;
+    if (!hasActiveDesign) return;
     setArtisanManuallySwitched(false);
-    const resolved = resolveArtisanForStudio(
-      artisans,
-      selectedCraft.id,
-      surfaceFinish,
-      userLocation,
-    );
-    setSelectedArtisanId(resolved.artisan.id);
-    setMatchReason(resolved.reason);
+    if (aiRecommendedArtisanId && artisans.some((a) => a.id === aiRecommendedArtisanId)) {
+      const rec = artisans.find((a) => a.id === aiRecommendedArtisanId)!;
+      setSelectedArtisanId(rec.id);
+      setMatchReason(`AI Workshop Match · ${rec.craftTradition}`);
+    } else {
+      const resolved = resolveArtisanForStudio(
+        artisans,
+        selectedCraft?.id ?? null,
+        activeCategory,
+        surfaceFinish,
+        userLocation,
+        `${activeBlueprint?.suggestedMaterial ?? ''} ${activeBlueprint?.handicraftType ?? ''}`,
+      );
+      setSelectedArtisanId(resolved.artisan.id);
+      setMatchReason(resolved.reason);
+    }
     setMatchRevealed(true);
     setSubmitSuccess(null);
     setSubmitError(null);
   };
 
   const handleResetStudio = () => {
-    if (aiTimerRef.current) {
-      clearTimeout(aiTimerRef.current);
-      aiTimerRef.current = null;
-    }
-    setAiStyling(false);
+    setInterpreting(false);
+    setRefining(false);
+    setInterpretError(null);
+    setRefineError(null);
+    setAiBlueprint(null);
+    setAiThreeDConfig(null);
+    setAiEstimatedPriceINR(null);
+    setAiLeadTimeDays(null);
+    setAiRecommendedArtisanId(null);
+    setRefinementHistory([]);
+    setUndoSnapshots([]);
+    setDesignPrompt('');
+    setPreferredCategory('');
+    setMaterialPreference('');
+    setRefineInput('');
     setSelectedCraftId(null);
     setMatchRevealed(false);
     setArtisanManuallySwitched(false);
     setSelectedArtisanId('');
     setMatchReason('');
-    setAiInput('');
+    lastBaselineBriefRef.current = '';
     setProductionBrief('');
     setCustomDimensions('36 cm H × 22 cm Ø');
     setCustomWidthScale(null);
@@ -1193,9 +1757,11 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   };
 
   const currentConfigKey = useMemo(() => {
-    if (!selectedCraft) return '';
+    if (!hasActiveDesign) return '';
+    const craftIdForKey =
+      selectedCraft?.id ?? mapShapeToSavedCraftId(liveThreeDConfig?.shape || 'sculpture');
     return computeDesignConfigKey({
-      craftType: selectedCraft.id,
+      craftType: craftIdForKey,
       primaryColor: primaryHex,
       accentColor: accentHex,
       finish: surfaceFinish,
@@ -1206,7 +1772,9 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
       productionBrief: effectiveBrief,
     });
   }, [
+    hasActiveDesign,
     selectedCraft,
+    liveThreeDConfig?.shape,
     primaryHex,
     accentHex,
     surfaceFinish,
@@ -1226,14 +1794,16 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   );
 
   const executeSaveDesign = (sessionOverride?: UserSession) => {
-    if (!selectedCraft || !liveThreeDConfig || !onSaveDesign) return;
+    if (!hasActiveDesign || !liveThreeDConfig || !onSaveDesign) return;
+    const savedCraftType: StudioCraftId =
+      selectedCraft?.id ?? mapShapeToSavedCraftId(liveThreeDConfig.shape);
     onSaveDesign(
       {
         configKey: currentConfigKey,
-        title: `Custom ${size} ${selectedCraft.label}`,
-        craftType: selectedCraft.id,
-        craftLabel: selectedCraft.label,
-        category: selectedCraft.category,
+        title: activeCraftTitle,
+        craftType: savedCraftType,
+        craftLabel: activeBlueprint?.handicraftType ?? selectedCraft?.label ?? 'Custom Craft',
+        category: activeCategory,
         primaryColor: primaryHex,
         accentColor: accentHex,
         finish: surfaceFinish,
@@ -1253,9 +1823,9 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   };
 
   const handleSaveDesignClick = () => {
-    if (!selectedCraft || !liveThreeDConfig) return;
+    if (!hasActiveDesign || !liveThreeDConfig) return;
     if (!currentUser && onRequestAuth) {
-      onRequestAuth('Sign in to save your custom craft design', (session) => {
+      onRequestAuth(t('product.signInToSaveDesign'), (session) => {
         executeSaveDesign(session);
       });
       return;
@@ -1264,6 +1834,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   };
 
   const executeSubmitOrderRequest = async (sessionOverride?: UserSession) => {
+    if (submitting) return;
     setSubmitError(null);
     const activeUser = sessionOverride ?? currentUser;
     const effectiveName = buyerName.trim() || activeUser?.name || '';
@@ -1274,16 +1845,16 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
     if (effectiveName && !buyerName.trim()) setBuyerName(effectiveName);
     if (effectiveEmail && !buyerEmail.trim()) setBuyerEmail(effectiveEmail);
 
-    if (!selectedCraft || !liveThreeDConfig || !matchRevealed || !matchedArtisan) {
+    if (!hasActiveDesign || !liveThreeDConfig || !matchRevealed || !matchedArtisan) {
       setSubmitError('Please match with an artisan before submitting.');
       return;
     }
     if (!effectiveName) {
-      setSubmitError('Please enter your Name to submit this request.');
+      setSubmitError(t('product.nameRequiredError'));
       return;
     }
     if (commissionMode === 'pay_now' && !shippingAddress.trim()) {
-      setSubmitError('Signed in! Enter your delivery street address to finish commissioning.');
+      setSubmitError(t('product.addressRequiredError'));
       return;
     }
 
@@ -1297,9 +1868,9 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
         city,
         pincode,
         artisanId: matchedArtisan.id,
-        title: `Custom ${size} ${selectedCraft.label}`,
-        category: selectedCraft.category,
-        prompt: effectiveBrief,
+        title: activeCraftTitle,
+        category: activeCategory,
+        prompt: activeBlueprint ? activeBlueprint.originalPrompt : effectiveBrief,
         customNotes: effectiveBrief,
         dimensionsText: activeDimensionsText,
         estimatedPriceINR: dynamicQuoteINR,
@@ -1309,12 +1880,17 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
       });
       setSubmitSuccess(
         result.orderId
-          ? `Custom order request confirmed (${result.orderId})! Sent directly to ${matchedArtisan.workshopName}.`
-          : `Custom order request sent directly to ${matchedArtisan.workshopName}.`,
+          ? t('product.confirmOrderSuccess', {
+              orderId: result.orderId,
+              workshop: displayMatchedArtisan?.workshopName ?? matchedArtisan.workshopName,
+            })
+          : t('product.sendRequestSuccess', {
+              workshop: displayMatchedArtisan?.workshopName ?? matchedArtisan.workshopName,
+            }),
       );
     } catch (err) {
       setSubmitError(
-        err instanceof Error ? err.message : 'Unable to submit custom order request.',
+        err instanceof Error ? err.message : t('product.submitFailedError'),
       );
     } finally {
       setSubmitting(false);
@@ -1323,8 +1899,9 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
 
   const handleSubmitOrderRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!currentUser && onRequestAuth) {
-      onRequestAuth('Sign in to submit your custom brief to an artisan', (session) => {
+      onRequestAuth(t('product.signInToSubmitBrief'), (session) => {
         void executeSubmitOrderRequest(session);
       });
       return;
@@ -1333,7 +1910,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
   };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
+    <div className="mx-auto max-w-7xl space-y-7 px-4 py-8 sm:px-6">
       {/* Studio Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD3BF] pb-5">
         <div className="flex items-center gap-4">
@@ -1343,19 +1920,19 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
             className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-white px-4 py-2 text-xs font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back to Home</span>
+            <span>{t('common.backToHome')}</span>
           </button>
           <div>
             <p className="text-xs font-semibold text-[#8B5E3C]">
-              3D Modular Craft Studio · Interactive Configurator
+              {t('studio.eyebrow')}
             </p>
             <h1 className="font-display text-2xl font-semibold text-[#3E342B] sm:text-3xl">
-              Customize in Real-Time 3D
+              {t('studio.heading')}
             </h1>
           </div>
         </div>
 
-        {selectedCraft && (
+        {hasActiveDesign && (
           <div className="flex items-center gap-2">
             {onSaveDesign && (
               <button
@@ -1364,8 +1941,8 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                 aria-pressed={isCurrentDesignSaved}
                 title={
                   isCurrentDesignSaved
-                    ? 'Click to remove from Saved Designs'
-                    : 'Save this design'
+                    ? t('studio.designSaved')
+                    : t('studio.saveDesign')
                 }
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
                   isCurrentDesignSaved
@@ -1378,7 +1955,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                 ) : (
                   <Bookmark className="h-3.5 w-3.5" />
                 )}
-                <span>{isCurrentDesignSaved ? 'Design Saved ✓' : 'Save Design'}</span>
+                <span>{isCurrentDesignSaved ? t('studio.designSaved') : t('studio.saveDesign')}</span>
               </button>
             )}
             <button
@@ -1387,105 +1964,330 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-white px-3.5 py-2 text-xs font-semibold text-[#6C5E52] transition-colors hover:bg-[#E9DDC8] hover:text-[#3E342B]"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset Studio</span>
+              <span>{t('studio.resetStudio')}</span>
             </button>
           </div>
         )}
       </div>
 
-      {/* STEP 1 — Pick a Base Craft (5 Clickable 3D Craft Templates) */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-[#5E5C3E]">
-            Step 1 — Pick a Base Craft
-          </p>
-          <span className="text-xs text-[#6C5E52]">
-            Click any template to load its interactive 3D mesh on the studio pedestal
-          </span>
-        </div>
+      {/* PRIMARY ENTRY — Natural-Language AI Design Prompt */}
+      <section className="rounded-2xl border border-[#DFD3BF] bg-white p-5 sm:p-6">
+        <form onSubmit={handleInterpretPrompt} className="space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[#5E5C3E]">
+                <Sparkles className="h-3.5 w-3.5 text-[#8B5E3C]" />
+                <span>{t('studio.describeEyebrow')}</span>
+              </p>
+              <p className="mt-1 text-xs text-[#6C5E52]">
+                {t('studio.describeSub')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowTemplates((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1.5 text-xs font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C]"
+            >
+              <Box className="h-3.5 w-3.5 text-[#8B5E3C]" />
+              <span>{showTemplates ? t('studio.hideQuickTemplates') : t('studio.showQuickTemplates')}</span>
+            </button>
+          </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          {BASE_CRAFTS.map((craft) => {
-            const active = craft.id === selectedCraftId;
-            return (
+          <textarea
+            rows={3}
+            value={designPrompt}
+            onChange={(e) => setDesignPrompt(e.target.value)}
+            maxLength={1500}
+            placeholder={t('studio.promptPlaceholder')}
+            className="w-full rounded-xl border border-[#DFD3BF] bg-[#FAF6F0] px-4 py-3 text-sm leading-relaxed text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:bg-white focus:outline-none"
+          />
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-[#6C5E52]">{t('studio.tryIdeaLabel')}</span>
+            {NATURAL_LANGUAGE_EXAMPLES.map((example) => (
               <button
-                key={craft.id}
+                key={example}
                 type="button"
-                onClick={() => handleSelectBaseCraft(craft)}
-                className={`flex flex-col items-center rounded-xl border p-4 text-center transition-all ${
-                  active
-                    ? 'border-[#8B5E3C] bg-[#8B5E3C] text-white shadow-sm'
-                    : 'border-[#DFD3BF] bg-white text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#F7F2E8]'
-                }`}
+                disabled={interpreting}
+                onClick={() => setDesignPrompt(example)}
+                className="rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-1 text-left text-[11px] font-medium text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:bg-white disabled:opacity-60"
               >
-                <div
-                  className={`flex h-10 w-10 items-center justify-center rounded-lg ${
-                    active ? 'bg-white/20 text-white' : 'bg-[#F7F2E8] text-[#8B5E3C]'
-                  }`}
-                >
-                  {renderCraftIcon(craft.id)}
-                </div>
-                <span className="mt-2.5 text-xs font-semibold sm:text-sm">{craft.label}</span>
-                <span
-                  className={`mt-0.5 text-[11px] ${
-                    active ? 'text-[#F7F2E8]' : 'text-[#6C5E52]'
-                  }`}
-                >
-                  {craft.subtitle}
-                </span>
+                {example.length > 58 ? `${example.slice(0, 56)}…` : example}
               </button>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <select
+              aria-label="Optional craft category"
+              value={preferredCategory}
+              onChange={(e) => setPreferredCategory(e.target.value as CraftCategory | '')}
+              className="rounded-lg border border-[#DFD3BF] bg-[#FAF6F0] px-3 py-2 text-xs font-medium text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
+            >
+              <option value="">{t('studio.categoryAutoDetect')}</option>
+              <option value="Pottery">{t('common.categories.Pottery')}</option>
+              <option value="Wood & Brass">{t('common.categories.Wood & Brass')}</option>
+              <option value="Textiles">{t('common.categories.Textiles')}</option>
+              <option value="Paintings & Drawings">{t('common.categories.Paintings & Drawings')}</option>
+              <option value="Trash into Art">{t('common.categories.Trash into Art')}</option>
+              <option value="Gifts">{t('common.categories.Gifts')}</option>
+            </select>
+
+            <input
+              type="text"
+              value={materialPreference}
+              onChange={(e) => setMaterialPreference(e.target.value)}
+              maxLength={120}
+              placeholder={t('studio.optionalMaterialPlaceholder')}
+              className="rounded-lg border border-[#DFD3BF] bg-[#FAF6F0] px-3 py-2 text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
+            />
+
+            <button
+              type="submit"
+              disabled={interpreting}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#8B5E3C] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#744C2F] disabled:opacity-60 sm:text-sm"
+            >
+              {interpreting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>{t('studio.interpretingBtn')}</span>
+                </>
+              ) : (
+                <>
+                  <Wand2 className="h-4 w-4" />
+                  <span>{t('studio.generateConceptBtn')}</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {interpretError && (
+            <div
+              role="alert"
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                interpretError.code === 'QUOTA_EXHAUSTED'
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-red-200 bg-red-50 text-red-900'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-semibold">
+                    {interpretError.code === 'QUOTA_EXHAUSTED'
+                      ? t('studio.quotaReachedTitle')
+                      : t('studio.interpretFailedTitle')}
+                  </p>
+                  <p className="mt-0.5">{interpretError.message}</p>
+                </div>
+              </div>
+              {interpretError.retryable && (
+                <button
+                  type="button"
+                  onClick={() => void handleInterpretPrompt()}
+                  disabled={interpreting}
+                  className="rounded-lg border border-current bg-white px-3 py-1.5 font-semibold hover:bg-[#FAF6F0]"
+                >
+                  {t('common.retry')}
+                </button>
+              )}
+            </div>
+          )}
+        </form>
       </section>
 
+      {/* OPTIONAL STARTING TEMPLATES */}
+      {(showTemplates || !hasActiveDesign) && (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-[#5E5C3E]">
+              {t('studio.templatesEyebrow')}
+            </p>
+            <span className="text-xs text-[#6C5E52]">
+              {t('studio.templatesHint')}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            {BASE_CRAFTS.map((craft) => {
+              const active = craft.id === selectedCraftId && !aiBlueprint;
+              return (
+                <button
+                  key={craft.id}
+                  type="button"
+                  onClick={() => handleSelectBaseCraft(craft)}
+                  className={`flex flex-col items-center rounded-xl border p-4 text-center transition-all ${
+                    active
+                      ? 'border-[#8B5E3C] bg-[#8B5E3C] text-white shadow-sm'
+                      : 'border-[#DFD3BF] bg-white text-[#3E342B] hover:border-[#8B5E3C] hover:bg-[#F7F2E8]'
+                  }`}
+                >
+                  <div
+                    className={`flex h-10 w-10 items-center justify-center rounded-lg ${
+                      active ? 'bg-white/20 text-white' : 'bg-[#F7F2E8] text-[#8B5E3C]'
+                    }`}
+                  >
+                    {renderCraftIcon(craft.id)}
+                  </div>
+                  <span className="mt-2.5 text-xs font-semibold sm:text-sm">
+                    {t(`studio.templates.${craft.id}.label`, { defaultValue: craft.label })}
+                  </span>
+                  <span
+                    className={`mt-0.5 text-[11px] ${
+                      active ? 'text-[#F7F2E8]' : 'text-[#6C5E52]'
+                    }`}
+                  >
+                    {t(`studio.templates.${craft.id}.subtitle`, { defaultValue: craft.subtitle })}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Main Configurator Area */}
-      {!selectedCraft || !liveThreeDConfig ? (
-        <div className="flex min-h-[340px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#DFD3BF] bg-[#F7F2E8] p-8 text-center">
+      {!hasActiveDesign || !liveThreeDConfig ? (
+        <div className="flex min-h-[260px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#DFD3BF] bg-[#F7F2E8] p-8 text-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#DFD3BF] bg-white text-[#8B5E3C]">
-            <Box className="h-6 w-6" />
+            <Sparkles className="h-6 w-6" />
           </div>
           <h2 className="mt-4 font-display text-xl font-semibold text-[#3E342B]">
-            Select a Base Craft Above to Launch the 3D Studio
+            {t('studio.emptyStateTitle')}
           </h2>
-          <p className="mt-2 max-w-md text-sm text-[#6C5E52]">
-            Pick a Pot/Vase, Table Lamp, Woven Rug, Brass/Wood Sculpture, or Artisan Tote Bag to orbit, zoom, adjust studio lighting, and paint motifs directly onto the 3D model.
+          <p className="mt-2 max-w-lg text-sm text-[#6C5E52]">
+            {t('studio.emptyStateBody')}
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
-          {/* LEFT COLUMN: Real-Time Interactive 3D Three.js Viewport + Live Specs + Production Brief */}
+          {/* LEFT COLUMN: Interactive 3D OR Conceptual Illustration + Structured Specs + Brief */}
           <div className="space-y-5 lg:col-span-6">
-            <Craft3DViewer
-              config={liveThreeDConfig}
-              title={`${size} ${selectedCraft.label} (${activeDimensionsText}) · ${finishOption.label}`}
-              heightClass="h-[460px]"
-              showLightingPresets
-              onLampGlowChange={setLampGlowEnabled}
-            />
+            {liveThreeDConfig.previewMode === 'concept_visual' && activeBlueprint ? (
+              <ConceptBlueprintView
+                blueprint={displayBlueprint ?? activeBlueprint}
+                heightClass="min-h-[460px]"
+              />
+            ) : (
+              <Craft3DViewer
+                config={liveThreeDConfig}
+                title={`${displayCraftTitle} (${activeDimensionsText}) · ${
+                  hasManualFinishEdit || !activeBlueprint
+                    ? t(`studio.finishes.${finishOption.id}`, { defaultValue: finishOption.label })
+                    : (displayBlueprint?.finishAndTexture ?? activeBlueprint.finishAndTexture)
+                }`}
+                heightClass="h-[460px] sm:h-[490px]"
+                showLightingPresets
+                onLampGlowChange={setLampGlowEnabled}
+              />
+            )}
 
-            {/* Live Craft Spec Summary (NO Price or Artisan shown before Step 4!) */}
-            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-[#DFD3BF] bg-white p-4 text-xs sm:grid-cols-4">
-              <div>
-                <p className="text-[11px] font-medium text-[#6C5E52]">Surface Finish</p>
-                <p className="mt-0.5 font-semibold text-[#3E342B]">{finishOption.label}</p>
+            {/* Full Structured Craft Specification Summary */}
+            <div className="space-y-4 rounded-2xl border border-[#DFD3BF] bg-white p-5 text-xs">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#F1EAE0] pb-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#8B5E3C]">
+                    {t(`common.categories.${activeCategory}`, { defaultValue: activeCategory })}
+                    {(displayBlueprint?.handicraftType ?? activeBlueprint?.handicraftType)
+                      ? ` · ${displayBlueprint?.handicraftType ?? activeBlueprint?.handicraftType}`
+                      : ''}
+                  </p>
+                  <h2 className="mt-0.5 font-display text-lg font-semibold text-[#3E342B]">
+                    {displayCraftTitle}
+                  </h2>
+                </div>
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-1 text-[11px] font-medium text-[#5E5C3E]">
+                  <Info className="h-3 w-3" />
+                  <span>
+                    {liveThreeDConfig.previewMode === 'concept_visual'
+                      ? t('studio.conceptIllustrationBadge')
+                      : t('studio.editable3dBadge')}
+                  </span>
+                </span>
               </div>
-              <div>
-                <p className="text-[11px] font-medium text-[#6C5E52]">Traditional Motif</p>
-                <p className="mt-0.5 font-semibold text-[#5E5C3E]">{motifOption.label}</p>
-              </div>
-              <div>
-                <p className="text-[11px] font-medium text-[#6C5E52]">Dimensions</p>
-                <p className="mt-0.5 font-mono font-semibold text-[#3E342B]">
-                  {activeDimensionsText}
+
+              {(displayBlueprint?.description ?? activeBlueprint?.description) && (
+                <p className="leading-relaxed text-[#6C5E52]">
+                  {displayBlueprint?.description ?? activeBlueprint?.description}
                 </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <p className="text-[11px] font-medium text-[#6C5E52]">{t('studio.materialAndFinish')}</p>
+                  <p className="mt-0.5 font-semibold text-[#3E342B]">
+                    {displayBlueprint ?? activeBlueprint
+                      ? `${(displayBlueprint ?? activeBlueprint)!.suggestedMaterial} (${t(`studio.finishes.${finishOption.id}`, { defaultValue: finishOption.label })})`
+                      : t(`studio.finishes.${finishOption.id}`, { defaultValue: finishOption.label })}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-medium text-[#6C5E52]">{t('studio.patternMotif')}</p>
+                  <p className="mt-0.5 font-semibold text-[#5E5C3E]">
+                    {t(`studio.motifs.${motifOption.id}`, { defaultValue: motifOption.label })}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-medium text-[#6C5E52]">{t('product.dimensionsLabel')}</p>
+                  <p className="mt-0.5 font-mono font-semibold text-[#3E342B]">
+                    {activeDimensionsText}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-medium text-[#6C5E52]">{t('studio.colourPalette')}</p>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-[#DFD3BF]"
+                      style={{ backgroundColor: primaryHex }}
+                      title={`Primary: ${primaryHex}`}
+                    />
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-[#DFD3BF]"
+                      style={{ backgroundColor: secondaryHex }}
+                      title={`Secondary: ${secondaryHex}`}
+                    />
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-[#DFD3BF]"
+                      style={{ backgroundColor: accentHex }}
+                      title={`Accent: ${accentHex}`}
+                    />
+                    <span className="truncate font-semibold text-[#8B5E3C]">
+                      {(displayBlueprint ?? activeBlueprint)?.primaryColorName ??
+                        getColorName(primaryHex)}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div>
-                <p className="text-[11px] font-medium text-[#6C5E52]">Palette</p>
-                <p className="mt-0.5 truncate font-semibold text-[#8B5E3C]">
-                  {getColorName(primaryHex)} / {getColorName(accentHex)}
-                </p>
-              </div>
+
+              {(displayBlueprint ?? activeBlueprint) && (
+                <div className="space-y-2 border-t border-[#F1EAE0] pt-3">
+                  <p className="text-[11px] text-[#6C5E52]">
+                    <span className="font-semibold text-[#3E342B]">{t('studio.finishTextureLabel')}</span>{' '}
+                    {(displayBlueprint ?? activeBlueprint)!.finishAndTexture}
+                  </p>
+                  {((displayBlueprint ?? activeBlueprint)!.patternsAndDetails.length > 0 ||
+                    (displayBlueprint ?? activeBlueprint)!.traditionalInfluences.length > 0) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(displayBlueprint ?? activeBlueprint)!.patternsAndDetails.map((pat) => (
+                        <span
+                          key={pat}
+                          className="rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-medium text-[#3E342B]"
+                        >
+                          {pat}
+                        </span>
+                      ))}
+                      {(displayBlueprint ?? activeBlueprint)!.traditionalInfluences.map((inf) => (
+                        <span
+                          key={inf}
+                          className="rounded-full bg-[#A3A17A]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#5E5C3E]"
+                        >
+                          {inf}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Editable Artisan Production Brief */}
@@ -1495,10 +2297,10 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                   htmlFor="studio-production-brief"
                   className="text-xs font-semibold text-[#3E342B]"
                 >
-                  Artisan Production Brief (Editable)
+                  {t('studio.productionBriefLabel')}
                 </label>
                 <div className="flex items-center gap-2">
-                  {isBriefManuallyEdited && (
+                  {selectedCraft && isBriefManuallyEdited && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1510,7 +2312,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                       }}
                       className="text-[11px] font-medium text-[#6C5E52] hover:text-[#3E342B] hover:underline"
                     >
-                      Reset to 3D Spec
+                      {t('studio.resetTo3dSpec')}
                     </button>
                   )}
                   <button
@@ -1522,20 +2324,20 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                         : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#8B5E3C] hover:border-[#8B5E3C]'
                     }`}
                   >
-                    Sync Brief to 3D
+                    {t('studio.syncDimensionsTokens')}
                   </button>
                 </div>
               </div>
               <textarea
                 id="studio-production-brief"
-                rows={3}
+                rows={4}
                 value={productionBrief}
                 onChange={(e) => {
                   setIsBriefManuallyEdited(true);
                   setBriefSyncStatus(null);
                   setProductionBrief(e.target.value);
                 }}
-                placeholder="Describe craft type, colors, motifs, finish, or size and click Sync Brief to 3D..."
+                placeholder={t('studio.productionBriefPlaceholder')}
                 className="mt-2 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs leading-relaxed text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
               />
               {briefSyncStatus && (
@@ -1546,289 +2348,452 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
             </div>
           </div>
 
-          {/* RIGHT COLUMN: Step 2 Expanded Controls, Step 3 AI Stylist, Step 4 Match & Quote */}
+          {/* RIGHT COLUMN: Conversational AI Refinement, Direct Controls (locked for concept_visual), Match & Quote */}
           <div className="space-y-6 lg:col-span-6">
-            {/* STEP 2 — Expanded Customization Controls */}
-            <div className="space-y-5 rounded-2xl border border-[#DFD3BF] bg-white p-6">
-              <p className="text-xs font-semibold uppercase tracking-wide text-[#5E5C3E]">
-                Step 2 — 3D Colors, Material Finish, Motifs & Scale
-              </p>
+            {(() => {
+              const isConceptVisual = liveThreeDConfig.previewMode === 'concept_visual';
+              return (
+                <>
+                  {/* CONVERSATIONAL REFINEMENT */}
+                  <div className="space-y-3 rounded-2xl border border-[#DFD3BF] bg-[#F7F2E8] p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[#5E5C3E]">
+                        <MessageSquarePlus className="h-3.5 w-3.5 text-[#8B5E3C]" />
+                        <span>{t('studio.conversationalTitle')}</span>
+                      </p>
+                      {undoSnapshots.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleUndoRefinement}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#DFD3BF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#3E342B] hover:border-[#8B5E3C]"
+                        >
+                          <Undo2 className="h-3 w-3" />
+                          <span>{t('studio.undoLastChange')}</span>
+                        </button>
+                      )}
+                    </div>
 
-              {/* Primary Base Color (12 Indian Craft Swatches + Custom Color Picker) */}
-              <div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#3E342B]">Primary Base Color</span>
-                  <span className="font-medium text-[#8B5E3C]">{getColorName(primaryHex)}</span>
-                </div>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  {INDIAN_CRAFT_COLORS.map((swatch) => {
-                    const selected = primaryHex.toLowerCase() === swatch.hex.toLowerCase();
-                    return (
-                      <button
-                        key={`p-${swatch.hex}`}
-                        type="button"
-                        onClick={() => {
-                          setIsBriefManuallyEdited(false);
-                          setBriefSyncStatus(null);
-                          setPrimaryHex(swatch.hex);
-                        }}
-                        title={swatch.name}
-                        className={`group relative flex h-8 w-8 items-center justify-center rounded-full border border-[#3E342B]/25 transition-transform hover:scale-105 ${swatch.bgClass} ${
-                          selected ? 'ring-2 ring-[#8B5E3C] ring-offset-2' : ''
-                        }`}
-                      >
-                        {selected && (
-                          <Check
-                            className={`h-3.5 w-3.5 ${
-                              swatch.isLight ? 'text-[#3E342B]' : 'text-white'
+                    <p className="text-[11px] text-[#6C5E52]">
+                      {t('studio.conversationalSub')}
+                    </p>
+
+                    {refinementHistory.length > 0 && (
+                      <div className="max-h-48 space-y-2 overflow-y-auto rounded-xl border border-[#DFD3BF] bg-white p-3">
+                        {refinementHistory.map((turn) => (
+                          <div
+                            key={turn.id}
+                            className={`rounded-lg px-3 py-2 text-xs ${
+                              turn.role === 'buyer'
+                                ? 'bg-[#F7F2E8] text-[#3E342B]'
+                                : 'border border-[#E9DDC8] bg-[#FAF6F0] text-[#3E342B]'
                             }`}
-                          />
+                          >
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-[#8B5E3C]">
+                              {turn.role === 'buyer' ? t('studio.youLabel') : t('studio.aiLabel')}
+                            </p>
+                            <p className="mt-0.5 leading-relaxed">{turn.text}</p>
+                            {turn.changedFields && turn.changedFields.length > 0 && (
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {turn.changedFields.slice(0, 5).map((field) => (
+                                  <span
+                                    key={field}
+                                    className="rounded-full bg-[#A3A17A]/20 px-2 py-0.5 text-[10px] font-semibold text-[#5E5C3E]"
+                                  >
+                                    {field}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {REFINEMENT_SUGGESTIONS.map((suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          disabled={refining}
+                          onClick={() => setRefineInput(suggestion)}
+                          className="rounded-full border border-[#DFD3BF] bg-white px-2.5 py-1 text-[11px] font-medium text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:text-[#8B5E3C] disabled:opacity-60"
+                        >
+                          {suggestion}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={refineInput}
+                        onChange={(e) => setRefineInput(e.target.value)}
+                        maxLength={800}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleRefineDesign();
+                          }
+                        }}
+                        placeholder={t('studio.refineInputPlaceholder')}
+                        className="min-w-0 flex-1 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={refining}
+                        onClick={() => void handleRefineDesign()}
+                        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#5E5C3E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4B4930] disabled:opacity-60"
+                      >
+                        {refining ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>{t('studio.refiningBtn')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="h-3.5 w-3.5" />
+                            <span>{t('studio.refineDesignBtn')}</span>
+                          </>
                         )}
                       </button>
-                    );
-                  })}
+                    </div>
 
-                  <label
-                    title="Pick any custom primary color"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-1 text-[11px] font-semibold text-[#3E342B] hover:border-[#8B5E3C]"
-                  >
-                    <input
-                      type="color"
-                      aria-label="Custom Primary Color Picker"
-                      value={primaryHex}
-                      onChange={(e) => {
-                        setIsBriefManuallyEdited(false);
-                        setBriefSyncStatus(null);
-                        setPrimaryHex(e.target.value);
-                      }}
-                      className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span>Custom</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Accent / Motif Color (12 Indian Craft Swatches + Custom Color Picker) */}
-              <div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#3E342B]">Accent & Motif Color</span>
-                  <span className="font-medium text-[#5E5C3E]">{getColorName(accentHex)}</span>
-                </div>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  {INDIAN_CRAFT_COLORS.map((swatch) => {
-                    const selected = accentHex.toLowerCase() === swatch.hex.toLowerCase();
-                    return (
-                      <button
-                        key={`a-${swatch.hex}`}
-                        type="button"
-                        onClick={() => {
-                          setIsBriefManuallyEdited(false);
-                          setBriefSyncStatus(null);
-                          setAccentHex(swatch.hex);
-                        }}
-                        title={swatch.name}
-                        className={`group relative flex h-8 w-8 items-center justify-center rounded-full border border-[#3E342B]/25 transition-transform hover:scale-105 ${swatch.bgClass} ${
-                          selected ? 'ring-2 ring-[#5E5C3E] ring-offset-2' : ''
+                    {refineError && (
+                      <div
+                        role="alert"
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          refineError.code === 'QUOTA_EXHAUSTED'
+                            ? 'border-amber-300 bg-amber-50 text-amber-950'
+                            : 'border-red-200 bg-red-50 text-red-900'
                         }`}
                       >
-                        {selected && (
-                          <Check
-                            className={`h-3.5 w-3.5 ${
-                              swatch.isLight ? 'text-[#3E342B]' : 'text-white'
-                            }`}
-                          />
+                        <p className="flex-1">{refineError.message}</p>
+                        {refineError.retryable && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRefineDesign()}
+                            disabled={refining}
+                            className="rounded-md border border-current bg-white px-2.5 py-1 font-semibold hover:bg-[#FAF6F0]"
+                          >
+                            {t('common.retry')}
+                          </button>
                         )}
-                      </button>
-                    );
-                  })}
-
-                  <label
-                    title="Pick any custom accent color"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-1 text-[11px] font-semibold text-[#3E342B] hover:border-[#8B5E3C]"
-                  >
-                    <input
-                      type="color"
-                      aria-label="Custom Accent Color Picker"
-                      value={accentHex}
-                      onChange={(e) => {
-                        setIsBriefManuallyEdited(false);
-                        setBriefSyncStatus(null);
-                        setAccentHex(e.target.value);
-                      }}
-                      className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span>Custom</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Surface Material / Finish (Adjusts PBR roughness & metalness) */}
-              <div>
-                <p className="text-xs font-semibold text-[#3E342B]">
-                  Surface Material / Finish (3D Roughness & Metalness)
-                </p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {SURFACE_FINISH_OPTIONS.map((opt) => {
-                    const active = surfaceFinish === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setIsBriefManuallyEdited(false);
-                          setBriefSyncStatus(null);
-                          setSurfaceFinish(opt.id);
-                        }}
-                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                          active
-                            ? 'border-[#8B5E3C] bg-[#8B5E3C] text-white'
-                            : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Expanded Traditional Indian Motif Palette (10 Motifs mapped onto 3D CanvasTexture) */}
-              <div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#3E342B]">
-                    Traditional Indian Motif (3D CanvasTexture)
-                  </span>
-                  <span className="font-medium text-[#5E5C3E]">{motifOption.label}</span>
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {TRADITIONAL_MOTIFS.map((m) => {
-                    const active = motif === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setIsBriefManuallyEdited(false);
-                          setBriefSyncStatus(null);
-                          setMotif(m.id);
-                        }}
-                        className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
-                          active
-                            ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white'
-                            : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#5E5C3E]'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Pattern Density / Scale Slider + Size Toggle */}
-              <div className="grid grid-cols-1 gap-4 border-t border-[#E9DDC8] pt-4 sm:grid-cols-2">
-                <div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[#3E342B]">Pattern Density / Scale</span>
-                    <span className="font-mono font-semibold text-[#8B5E3C]">
-                      {patternDensity.toFixed(1)}×
-                    </span>
+                      </div>
+                    )}
                   </div>
-                  <input
-                    type="range"
-                    min={0.6}
-                    max={2.2}
-                    step={0.1}
-                    value={patternDensity}
-                    onChange={(e) => setPatternDensity(Number(e.target.value))}
-                    className="mt-2.5 w-full accent-[#8B5E3C]"
-                  />
-                </div>
 
-                <div>
-                  <p className="text-xs font-semibold text-[#3E342B]">Size</p>
-                  <div className="mt-2 flex gap-1.5 rounded-lg bg-[#E9DDC8] p-1">
-                    {SIZE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setCustomDimensions(selectedCraft.dimensionsBySize[opt.id]);
-                          setCustomWidthScale(null);
-                          setCustomHeightScale(null);
-                          setIsBriefManuallyEdited(false);
-                          setBriefSyncStatus(null);
-                          setSize(opt.id);
-                        }}
-                        className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition-colors ${
-                          size === opt.id
-                            ? 'bg-white text-[#3E342B] shadow-sm'
-                            : 'text-[#6C5E52] hover:text-[#3E342B]'
+                  {/* Direct Customization Controls */}
+                  <div
+                    className={`space-y-4 rounded-2xl border p-6 transition-colors ${
+                      isConceptVisual
+                        ? 'border-[#DFD3BF] bg-[#FAF6F0]/80'
+                        : 'border-[#DFD3BF] bg-white'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p
+                        className={`text-xs font-semibold uppercase tracking-wide ${
+                          isConceptVisual ? 'text-[#6C5E52]' : 'text-[#5E5C3E]'
                         }`}
                       >
-                        {opt.id}
-                      </button>
-                    ))}
+                        {t('studio.fineTuneTitle')}
+                      </p>
+                      {isConceptVisual && (
+                        <span className="rounded-full border border-[#DFD3BF] bg-white px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#6C5E52]">
+                          {t('studio.lockedForIllustration')}
+                        </span>
+                      )}
+                    </div>
+
+                    {isConceptVisual && (
+                      <div
+                        role="status"
+                        className="flex items-start gap-2 rounded-xl border border-[#8B5E3C]/30 bg-white px-3.5 py-2.5 text-xs text-[#3E342B]"
+                      >
+                        <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5E3C]" />
+                        <p className="font-medium leading-relaxed">
+                          {t('studio.manualLockedMessage')}
+                        </p>
+                      </div>
+                    )}
+
+                    <fieldset
+                      disabled={isConceptVisual}
+                      aria-disabled={isConceptVisual}
+                      className={
+                        isConceptVisual
+                          ? 'pointer-events-none select-none space-y-5 opacity-45'
+                          : 'space-y-5'
+                      }
+                    >
+                      {/* Primary Base Color */}
+                      <div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#3E342B]">{t('studio.primaryBaseColor')}</span>
+                          <span className="font-medium text-[#8B5E3C]">{getColorName(primaryHex)}</span>
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          {INDIAN_CRAFT_COLORS.map((swatch) => {
+                            const selected = primaryHex.toLowerCase() === swatch.hex.toLowerCase();
+                            return (
+                              <button
+                                key={`p-${swatch.hex}`}
+                                type="button"
+                                disabled={isConceptVisual}
+                                tabIndex={isConceptVisual ? -1 : undefined}
+                                onClick={() => {
+                                  if (isConceptVisual) return;
+                                  if (!aiBlueprint) setIsBriefManuallyEdited(false);
+                                  setBriefSyncStatus(null);
+                                  setPrimaryHex(swatch.hex);
+                                }}
+                                title={swatch.name}
+                                className={`group relative flex h-8 w-8 items-center justify-center rounded-full border border-[#3E342B]/25 transition-transform hover:scale-105 disabled:cursor-not-allowed disabled:hover:scale-100 ${swatch.bgClass} ${
+                                  selected ? 'ring-2 ring-[#8B5E3C] ring-offset-2' : ''
+                                }`}
+                              >
+                                {selected && (
+                                  <Check
+                                    className={`h-3.5 w-3.5 ${
+                                      swatch.isLight ? 'text-[#3E342B]' : 'text-white'
+                                    }`}
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+
+                          <label
+                            title="Pick any custom primary color"
+                            className={`inline-flex items-center gap-1.5 rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-1 text-[11px] font-semibold text-[#3E342B] ${
+                              isConceptVisual
+                                ? 'cursor-not-allowed'
+                                : 'cursor-pointer hover:border-[#8B5E3C]'
+                            }`}
+                          >
+                            <input
+                              type="color"
+                              disabled={isConceptVisual}
+                              tabIndex={isConceptVisual ? -1 : undefined}
+                              aria-label="Custom Primary Color Picker"
+                              value={primaryHex}
+                              onChange={(e) => {
+                                if (isConceptVisual) return;
+                                if (!aiBlueprint) setIsBriefManuallyEdited(false);
+                                setBriefSyncStatus(null);
+                                setPrimaryHex(e.target.value);
+                              }}
+                              className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed"
+                            />
+                            <span>{t('studio.custom')}</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* Accent / Motif Color */}
+                      <div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#3E342B]">{t('studio.accentMotifColor')}</span>
+                          <span className="font-medium text-[#5E5C3E]">{getColorName(accentHex)}</span>
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          {INDIAN_CRAFT_COLORS.map((swatch) => {
+                            const selected = accentHex.toLowerCase() === swatch.hex.toLowerCase();
+                            return (
+                              <button
+                                key={`a-${swatch.hex}`}
+                                type="button"
+                                disabled={isConceptVisual}
+                                tabIndex={isConceptVisual ? -1 : undefined}
+                                onClick={() => {
+                                  if (isConceptVisual) return;
+                                  if (!aiBlueprint) {
+                                    setIsBriefManuallyEdited(false);
+                                    setSecondaryHex(swatch.hex);
+                                  }
+                                  setBriefSyncStatus(null);
+                                  setAccentHex(swatch.hex);
+                                }}
+                                title={swatch.name}
+                                className={`group relative flex h-8 w-8 items-center justify-center rounded-full border border-[#3E342B]/25 transition-transform hover:scale-105 disabled:cursor-not-allowed disabled:hover:scale-100 ${swatch.bgClass} ${
+                                  selected ? 'ring-2 ring-[#5E5C3E] ring-offset-2' : ''
+                                }`}
+                              >
+                                {selected && (
+                                  <Check
+                                    className={`h-3.5 w-3.5 ${
+                                      swatch.isLight ? 'text-[#3E342B]' : 'text-white'
+                                    }`}
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+
+                          <label
+                            title="Pick any custom accent color"
+                            className={`inline-flex items-center gap-1.5 rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-1 text-[11px] font-semibold text-[#3E342B] ${
+                              isConceptVisual
+                                ? 'cursor-not-allowed'
+                                : 'cursor-pointer hover:border-[#8B5E3C]'
+                            }`}
+                          >
+                            <input
+                              type="color"
+                              disabled={isConceptVisual}
+                              tabIndex={isConceptVisual ? -1 : undefined}
+                              aria-label="Custom Accent Color Picker"
+                              value={accentHex}
+                              onChange={(e) => {
+                                if (isConceptVisual) return;
+                                if (!aiBlueprint) {
+                                  setIsBriefManuallyEdited(false);
+                                  setSecondaryHex(e.target.value);
+                                }
+                                setBriefSyncStatus(null);
+                                setAccentHex(e.target.value);
+                              }}
+                              className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0 disabled:cursor-not-allowed"
+                            />
+                            <span>{t('studio.custom')}</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* Surface Material / Finish */}
+                      <div>
+                        <p className="text-xs font-semibold text-[#3E342B]">
+                          {t('studio.surfaceMaterialFinish')}
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {SURFACE_FINISH_OPTIONS.map((opt) => {
+                            const active = surfaceFinish === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={isConceptVisual}
+                                tabIndex={isConceptVisual ? -1 : undefined}
+                                onClick={() => {
+                                  if (isConceptVisual) return;
+                                  if (!aiBlueprint) setIsBriefManuallyEdited(false);
+                                  setHasManualFinishEdit(true);
+                                  setBriefSyncStatus(null);
+                                  setSurfaceFinish(opt.id);
+                                }}
+                                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
+                                  active
+                                    ? 'border-[#8B5E3C] bg-[#8B5E3C] text-white'
+                                    : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#8B5E3C]'
+                                }`}
+                              >
+                                {t(`studio.finishes.${opt.id}`, { defaultValue: opt.label })}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Traditional Indian Motif Palette */}
+                      <div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#3E342B]">
+                            {t('studio.traditionalMotifTitle')}
+                          </span>
+                          <span className="font-medium text-[#5E5C3E]">
+                            {t(`studio.motifs.${motifOption.id}`, { defaultValue: motifOption.label })}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {TRADITIONAL_MOTIFS.map((m) => {
+                            const active = motif === m.id;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                disabled={isConceptVisual}
+                                tabIndex={isConceptVisual ? -1 : undefined}
+                                onClick={() => {
+                                  if (isConceptVisual) return;
+                                  if (!aiBlueprint) setIsBriefManuallyEdited(false);
+                                  setBriefSyncStatus(null);
+                                  setMotif(m.id);
+                                }}
+                                className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed ${
+                                  active
+                                    ? 'border-[#5E5C3E] bg-[#5E5C3E] text-white'
+                                    : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B] hover:border-[#5E5C3E]'
+                                }`}
+                              >
+                                {t(`studio.motifs.${m.id}`, { defaultValue: m.label })}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Pattern Density / Scale Slider + Size Toggle */}
+                      <div className="grid grid-cols-1 gap-4 border-t border-[#E9DDC8] pt-4 sm:grid-cols-2">
+                        <div>
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-[#3E342B]">{t('studio.patternDensityLabel')}</span>
+                            <span className="font-mono font-semibold text-[#8B5E3C]">
+                              {patternDensity.toFixed(1)}×
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.6}
+                            max={2.2}
+                            step={0.1}
+                            disabled={isConceptVisual}
+                            tabIndex={isConceptVisual ? -1 : undefined}
+                            value={patternDensity}
+                            onChange={(e) => {
+                              if (isConceptVisual) return;
+                              setPatternDensity(Number(e.target.value));
+                            }}
+                            className="mt-2.5 w-full accent-[#8B5E3C] disabled:cursor-not-allowed"
+                          />
+                        </div>
+
+                        <div>
+                          <p className="text-xs font-semibold text-[#3E342B]">{t('studio.sizeTierLabel')}</p>
+                          <div className="mt-2 flex gap-1.5 rounded-lg bg-[#E9DDC8] p-1">
+                            {SIZE_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={isConceptVisual}
+                                tabIndex={isConceptVisual ? -1 : undefined}
+                                onClick={() => {
+                                  if (isConceptVisual) return;
+                                  if (selectedCraft) {
+                                    setCustomDimensions(selectedCraft.dimensionsBySize[opt.id]);
+                                    setIsBriefManuallyEdited(false);
+                                  }
+                                  setCustomWidthScale(null);
+                                  setCustomHeightScale(null);
+                                  setBriefSyncStatus(null);
+                                  setSize(opt.id);
+                                }}
+                                className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
+                                  size === opt.id
+                                    ? 'bg-white text-[#3E342B] shadow-sm'
+                                    : 'text-[#6C5E52] hover:text-[#3E342B]'
+                                }`}
+                              >
+                                {t(`common.sizeTiers.${opt.id}`, { defaultValue: opt.id })}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </fieldset>
                   </div>
-                </div>
-              </div>
-            </div>
-
-            {/* STEP 3 — Optional AI Design Assistant (<0.8s instant auto-styling) */}
-            <div className="space-y-3 rounded-2xl border border-[#DFD3BF] bg-[#F7F2E8] p-5">
-              <p className="flex items-center gap-1.5 text-xs font-semibold text-[#3E342B]">
-                <Wand2 className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                <span>Step 3 — Ask AI to Enhance or Auto-Style (Optional)</span>
-              </p>
-
-              <div className="flex flex-wrap gap-1.5">
-                {AI_STYLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    disabled={aiStyling}
-                    onClick={() => applyAiPresetOrPrompt(preset)}
-                    className="rounded-full border border-[#DFD3BF] bg-white px-3 py-1 text-[11px] font-semibold text-[#3E342B] transition-colors hover:border-[#8B5E3C] hover:text-[#8B5E3C] disabled:opacity-60"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={aiInput}
-                  onChange={(e) => setAiInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleApplyAiPrompt();
-                    }
-                  }}
-                  placeholder="e.g., 'Royal festive brass mandala', 'Indigo heritage ikat'..."
-                  className="min-w-0 flex-1 rounded-lg border border-[#DFD3BF] bg-white px-3 py-2 text-xs text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={aiStyling}
-                  onClick={handleApplyAiPrompt}
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#5E5C3E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4B4930] disabled:opacity-60"
-                >
-                  {aiStyling ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>Styling...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>Enhance 3D Look</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
+                </>
+              );
+            })()}
 
             {/* STEP 4 — Match with an Artisan (Quote & Artisan hidden until clicked) */}
             {!matchRevealed ? (
@@ -1836,16 +2801,16 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <p className="text-xs font-semibold text-[#5E5C3E]">
-                      Step 4 — Ready for Workshop Pairing
+                      {t('studio.readyForPairing')}
                     </p>
                     <h2 className="mt-0.5 font-display text-lg font-semibold text-[#3E342B]">
-                      Match Your {size} {selectedCraft.label}
+                      {t('studio.matchYourCraft', { title: activeCraftTitle })}
                     </h2>
                     <p className="mt-0.5 text-xs text-[#6C5E52]">
-                      Pair your 3D design with a verified artisan studio to reveal crafting timeline and transparent ₹ pricing.
+                      {t('studio.pairingSubtitle')}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2.5">
                     {onSaveDesign && (
                       <button
                         type="button"
@@ -1853,8 +2818,8 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                         aria-pressed={isCurrentDesignSaved}
                         title={
                           isCurrentDesignSaved
-                            ? 'Click to remove from Saved Designs'
-                            : 'Save this design'
+                            ? t('studio.designSaved')
+                            : t('studio.saveDesign')
                         }
                         className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
                           isCurrentDesignSaved
@@ -1867,7 +2832,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                         ) : (
                           <Bookmark className="h-4 w-4" />
                         )}
-                        <span>{isCurrentDesignSaved ? 'Design Saved!!' : 'Save Design'}</span>
+                        <span>{isCurrentDesignSaved ? t('studio.designSaved') : t('studio.saveDesign')}</span>
                       </button>
                     )}
                     <button
@@ -1876,7 +2841,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                       className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#8B5E3C] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#744C2F]"
                     >
                       <UserCheck className="h-4 w-4" />
-                      <span>Match with an Artisan</span>
+                      <span>{t('studio.matchWithArtisanBtn')}</span>
                     </button>
                   </div>
                 </div>
@@ -1900,8 +2865,8 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                         <UserCheck className="h-3.5 w-3.5" />
                         <span>
                           {userLocation.isGpsActive
-                            ? `Best Local Match • ${formatDistanceKm(matchedDistanceKm)}`
-                            : `Specialty Match • ${userLocation.city}`}
+                            ? t('studio.bestLocalMatch', { distance: formatDistanceKm(matchedDistanceKm) })
+                            : t('studio.specialtyMatch', { city: userLocation.city })}
                         </span>
                       </span>
 
@@ -1919,8 +2884,8 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                           )}
                           <span>
                             {isRequestingGps
-                              ? 'Locating…'
-                              : 'Enable GPS for closer matches'}
+                              ? t('studio.locatingGps')
+                              : t('studio.enableGpsMatches')}
                           </span>
                         </button>
                       )}
@@ -1936,22 +2901,23 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                       <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-[#DFD3BF]">
                         <CraftArtwork
                           artworkKey={matchedArtisan.portraitKey}
-                          title={matchedArtisan.name}
+                          title={displayMatchedArtisan?.name ?? matchedArtisan.name}
                         />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-semibold text-[#8B5E3C]">
-                          {matchedArtisan.workshopName}
+                          {displayMatchedArtisan?.workshopName ?? matchedArtisan.workshopName}
                         </p>
                         <h3 className="font-display text-lg font-semibold text-[#3E342B]">
-                          {matchedArtisan.name}
+                          {displayMatchedArtisan?.name ?? matchedArtisan.name}
                         </h3>
                         <p className="mt-0.5 flex items-center gap-1 text-xs text-[#6C5E52]">
                           <MapPin className="h-3 w-3 shrink-0 text-[#8B5E3C]" />
                           <span>
-                            {matchedArtisan.city}, {matchedArtisan.state} ·{' '}
+                            {displayMatchedArtisan?.city ?? matchedArtisan.city},{' '}
+                            {displayMatchedArtisan?.state ?? matchedArtisan.state} ·{' '}
                             {formatDistanceKm(matchedDistanceKm)} ·{' '}
-                            {matchedArtisan.yearsExperience} yrs experience
+                            {matchedArtisan.yearsExperience} {t('product.yrsHeritage')}
                           </span>
                         </p>
                         <p className="mt-1 text-[11px] font-medium text-[#5E5C3E]">
@@ -1965,7 +2931,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                         htmlFor="studio-artisan-switcher"
                         className="block text-[11px] font-medium text-[#6C5E52]"
                       >
-                        Switch Artisan Studio:
+                        {t('studio.switchArtisanLabel')}
                       </label>
                       <select
                         id="studio-artisan-switcher"
@@ -1982,6 +2948,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                         className="mt-1 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-medium text-[#3E342B]"
                       >
                         {artisans.map((art) => {
+                          const dArt = displayArtisanById.get(art.id) ?? art;
                           const dist = getDistanceKm(
                             userLocation.lat,
                             userLocation.lng,
@@ -1990,8 +2957,11 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                           );
                           return (
                             <option key={art.id} value={art.id}>
-                              {art.name} — {art.craftTradition} ({art.city} ·{' '}
-                              {formatDistanceKm(dist)})
+                              {dArt.name} — {dArt.craftTradition} ({dArt.city} ·{' '}
+                              {formatDistanceKm(dist, (distance) =>
+                                t('directory.kmAway', { distance }),
+                              )}
+                              )
                             </option>
                           );
                         })}
@@ -2004,10 +2974,10 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                     <div>
                       <p className="flex items-center gap-1.5 text-[11px] font-medium text-[#6C5E52]">
                         <Clock className="h-3.5 w-3.5 text-[#8B5E3C]" />
-                        <span>Estimated Timeline</span>
+                        <span>{t('studio.estimatedTimeline')}</span>
                       </p>
                       <p className="mt-1 text-sm font-semibold text-[#3E342B]">
-                        {selectedCraft.timelineBySize[size]}
+                        {activeTimelineLabel}
                       </p>
                       <p className="mt-0.5 text-[11px] text-[#6C5E52]">
                         {activeDimensionsText}
@@ -2015,13 +2985,19 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                     </div>
                     <div className="sm:text-right">
                       <p className="text-[11px] font-medium text-[#6C5E52]">
-                        Custom Price Quote ({size} · {finishOption.label})
+                        {t('studio.customPriceQuote', {
+                          size: t(`common.sizeTiers.${size}`, { defaultValue: size }),
+                          finish: t(`studio.finishes.${finishOption.id}`, { defaultValue: finishOption.label }),
+                        })}
                       </p>
                       <p className="mt-0.5 font-mono text-2xl font-semibold tabular-nums text-[#8B5E3C]">
                         ₹{dynamicQuoteINR.toLocaleString('en-IN')}
                       </p>
                       <p className="mt-0.5 text-[11px] text-[#5E5C3E]">
-                        ~88% direct payout to {matchedArtisan.workshopName}
+                        {t('studio.directPayoutStudio', {
+                          workshop:
+                            displayMatchedArtisan?.workshopName ?? matchedArtisan.workshopName,
+                        })}
                       </p>
                     </div>
                   </div>
@@ -2037,7 +3013,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                             onClick={onOpenOrderTracking}
                             className="mt-2 font-semibold text-[#8B5E3C] underline"
                           >
-                            Open Order Tracking →
+                            {t('product.openOrderTrackingArrow')}
                           </button>
                         </div>
                       </div>
@@ -2048,21 +3024,21 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                         <input
                           type="text"
                           required
-                          placeholder="Your Name *"
+                          placeholder={t('product.yourNameRequired')}
                           value={buyerName}
                           onChange={(e) => setBuyerName(e.target.value)}
                           className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs"
                         />
                         <input
                           type="email"
-                          placeholder="Email"
+                          placeholder={t('product.emailPlaceholder')}
                           value={buyerEmail}
                           onChange={(e) => setBuyerEmail(e.target.value)}
                           className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs"
                         />
                         <input
                           type="tel"
-                          placeholder="Phone"
+                          placeholder={t('product.phonePlaceholder')}
                           value={buyerPhone}
                           onChange={(e) => setBuyerPhone(e.target.value)}
                           className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs"
@@ -2079,7 +3055,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                               : 'text-[#6C5E52]'
                           }`}
                         >
-                          Request Custom Quote
+                          {t('product.requestArtisanQuote')}
                         </button>
                         <button
                           type="button"
@@ -2090,7 +3066,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                               : 'text-[#6C5E52]'
                           }`}
                         >
-                          Commission & Pay Now
+                          {t('product.commissionPayNow')}
                         </button>
                       </div>
 
@@ -2100,14 +3076,14 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                             <input
                               type="text"
                               required
-                              placeholder="Street Address *"
+                              placeholder={t('product.streetAddressRequired')}
                               value={shippingAddress}
                               onChange={(e) => setShippingAddress(e.target.value)}
                               className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs sm:col-span-2"
                             />
                             <input
                               type="text"
-                              placeholder="City & PIN"
+                              placeholder={t('product.cityPinPlaceholder')}
                               value={`${city} ${pincode}`}
                               onChange={(e) => {
                                 const parts = e.target.value.split(' ');
@@ -2131,7 +3107,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                                     : 'border-[#DFD3BF] bg-[#F7F2E8] text-[#3E342B]'
                                 }`}
                               >
-                                {m}
+                                {t(`common.paymentMethods.${m}`, { defaultValue: m })}
                               </button>
                             ))}
                           </div>
@@ -2148,8 +3124,8 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                             aria-pressed={isCurrentDesignSaved}
                             title={
                               isCurrentDesignSaved
-                                ? 'Click to remove from Saved Designs'
-                                : 'Save this design'
+                                ? t('studio.designSaved')
+                                : t('studio.saveDesign')
                             }
                             className={`inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-4 py-3 text-sm font-semibold transition-colors ${
                               isCurrentDesignSaved
@@ -2162,7 +3138,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                             ) : (
                               <Bookmark className="h-4 w-4" />
                             )}
-                            <span>{isCurrentDesignSaved ? 'Design Saved ✓' : 'Save Design'}</span>
+                            <span>{isCurrentDesignSaved ? t('studio.designSaved') : t('studio.saveDesign')}</span>
                           </button>
                         )}
                         <button
@@ -2172,7 +3148,7 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                             if (!currentUser && onRequestAuth) {
                               e.preventDefault();
                               onRequestAuth(
-                                'Sign in to submit your custom brief to an artisan',
+                                t('product.signInToSubmitBrief'),
                                 (session) => {
                                   void executeSubmitOrderRequest(session);
                                 },
@@ -2184,10 +3160,10 @@ export const CustomStudioScratchView: React.FC<CustomStudioScratchViewProps> = (
                           <Palette className="h-4 w-4" />
                           <span>
                             {submitting
-                              ? 'Submitting Request...'
+                              ? t('studio.submittingRequest')
                               : commissionMode === 'pay_now'
-                                ? `Submit Custom Order Request · Pay ₹${dynamicQuoteINR.toLocaleString('en-IN')}`
-                                : 'Submit Custom Order Request'}
+                                ? t('studio.submitPayBtn', { price: dynamicQuoteINR.toLocaleString('en-IN') })
+                                : t('studio.submitRequestBtn')}
                           </span>
                         </button>
                       </div>

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowUpDown, MapPin, Navigation, Search, ShieldCheck, Star, Store } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   ARTISAN_CITY_OPTIONS,
   formatDistanceKm,
@@ -15,6 +16,7 @@ export type ArtisanSortOption = 'nearest' | 'rating' | 'name';
 
 interface ArtisanDirectoryViewProps {
   artisans: Artisan[];
+  localizedArtisans?: Artisan[];
   userLocation: UserLocation;
   onBackToHome: () => void;
   onSelectArtisan: (artisan: Artisan) => void;
@@ -32,14 +34,21 @@ const CRAFT_TYPES: Array<CraftCategory | 'All'> = [
 
 export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
   artisans,
+  localizedArtisans,
   userLocation,
   onBackToHome,
   onSelectArtisan,
 }) => {
+  const { t } = useTranslation();
   const [searchTerm, setSearchTerm] = useState('');
   const [craftFilter, setCraftFilter] = useState<CraftCategory | 'All'>('All');
   const [cityFilter, setCityFilter] = useState<string>('All');
   const [sortBy, setSortBy] = useState<ArtisanSortOption>('nearest');
+
+  const displayArtisanById = useMemo(
+    () => new Map((localizedArtisans ?? artisans).map((a) => [a.id, a])),
+    [localizedArtisans, artisans],
+  );
 
   const cityOptions = useMemo(() => {
     const merged = new Set<string>(ARTISAN_CITY_OPTIONS);
@@ -54,6 +63,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
     const list = artisans
       .map((artisan) => ({
         artisan,
+        displayArtisan: displayArtisanById.get(artisan.id) ?? artisan,
         distanceKm: getDistanceKm(
           userLocation.lat,
           userLocation.lng,
@@ -62,7 +72,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
         ),
         rating: getArtisanRating(artisan),
       }))
-      .filter(({ artisan }) => {
+      .filter(({ artisan, displayArtisan }) => {
         const matchesCraft =
           craftFilter === 'All' || artisan.specialties.includes(craftFilter);
         const matchesCity = matchesArtisanCity(artisan, cityFilter);
@@ -72,7 +82,12 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
           artisan.workshopName.toLowerCase().includes(q) ||
           artisan.craftTradition.toLowerCase().includes(q) ||
           artisan.city.toLowerCase().includes(q) ||
-          artisan.state.toLowerCase().includes(q);
+          artisan.state.toLowerCase().includes(q) ||
+          displayArtisan.name.toLowerCase().includes(q) ||
+          displayArtisan.workshopName.toLowerCase().includes(q) ||
+          displayArtisan.craftTradition.toLowerCase().includes(q) ||
+          displayArtisan.city.toLowerCase().includes(q) ||
+          displayArtisan.state.toLowerCase().includes(q);
         return matchesCraft && matchesCity && matchesSearch;
       });
 
@@ -85,31 +100,53 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
           b.artisan.yearsExperience - a.artisan.yearsExperience,
       );
     } else {
-      list.sort((a, b) => a.artisan.name.localeCompare(b.artisan.name));
+      list.sort((a, b) => a.displayArtisan.name.localeCompare(b.displayArtisan.name));
     }
 
     return list;
-  }, [artisans, craftFilter, cityFilter, searchTerm, sortBy, userLocation.lat, userLocation.lng]);
+  }, [
+    artisans,
+    displayArtisanById,
+    craftFilter,
+    cityFilter,
+    searchTerm,
+    sortBy,
+    userLocation.lat,
+    userLocation.lng,
+  ]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-10 sm:px-6">
       {/* Directory Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD3BF] pb-6">
         <div>
-          <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5E5C3E]">
-            <ShieldCheck className="h-3.5 w-3.5" />
+          <p
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+              artisans.length > 0 && artisans.every((a) => a.verifiedDirect)
+                ? 'text-[#5E5C3E]'
+                : 'text-[#6C5E52]'
+            }`}
+          >
+            {artisans.length > 0 && artisans.every((a) => a.verifiedDirect) ? (
+              <ShieldCheck className="h-3.5 w-3.5" />
+            ) : (
+              <Store className="h-3.5 w-3.5" />
+            )}
             <span>
-              Verified Indian Workshops ·{' '}
+              {artisans.length > 0 && artisans.every((a) => a.verifiedDirect)
+                ? t('directory.verifiedWorkshops')
+                : t('directory.indianWorkshops')}{' '}
+              ·{' '}
               {userLocation.isGpsActive
-                ? 'Distances from Live GPS'
-                : `Distances from ${userLocation.city}`}
+                ? t('directory.distancesFromGps')
+                : t('directory.distancesFromCity', { city: userLocation.city })}
             </span>
           </p>
           <h1 className="mt-1 font-display text-3xl font-semibold text-[#3E342B]">
-            All CraftMitra Artisans ({enrichedAndSortedArtisans.length})
+            {t('directory.allArtisansHeading', { count: enrichedAndSortedArtisans.length })}
           </h1>
           <p className="mt-1 text-sm text-[#6C5E52]">
-            Filter by city or craft heritage, and sort by nearest distance, rating, or name.
+            {t('directory.subheading')}
           </p>
         </div>
 
@@ -119,7 +156,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
           className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#DFD3BF] bg-white px-4 py-2.5 text-xs font-semibold text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Back to Home</span>
+          <span>{t('common.backToHome')}</span>
         </button>
       </div>
 
@@ -132,7 +169,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search artisan name, workshop, city, or craft tradition..."
+              placeholder={t('directory.searchPlaceholder')}
               className="w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] py-2.5 pl-9 pr-3 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
             />
           </div>
@@ -140,7 +177,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
           <div className="flex items-center gap-2">
             <MapPin className="h-4 w-4 text-[#8B5E3C]" />
             <label htmlFor="artisan-city-filter" className="text-xs font-semibold text-[#6C5E52]">
-              City:
+              {t('directory.cityLabel')}
             </label>
             <select
               id="artisan-city-filter"
@@ -150,7 +187,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
             >
               {cityOptions.map((city) => (
                 <option key={city} value={city}>
-                  {city === 'All' ? 'All Cities' : city}
+                  {city === 'All' ? t('common.allCities') : city}
                 </option>
               ))}
             </select>
@@ -159,7 +196,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
           <div className="flex items-center gap-2">
             <ArrowUpDown className="h-4 w-4 text-[#6C5E52]" />
             <label htmlFor="artisan-sort-by" className="text-xs font-semibold text-[#6C5E52]">
-              Sort by:
+              {t('catalog.sortByLabel')}
             </label>
             <select
               id="artisan-sort-by"
@@ -167,15 +204,15 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
               onChange={(e) => setSortBy(e.target.value as ArtisanSortOption)}
               className="rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-xs font-semibold text-[#3E342B] focus:border-[#8B5E3C] focus:outline-none"
             >
-              <option value="nearest">Nearest First</option>
-              <option value="rating">Rating</option>
-              <option value="name">Name</option>
+              <option value="nearest">{t('directory.sortNearest')}</option>
+              <option value="rating">{t('directory.sortRating')}</option>
+              <option value="name">{t('directory.sortName')}</option>
             </select>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 border-t border-[#E9DDC8] pt-3.5">
-          <span className="mr-2 text-xs font-semibold text-[#6C5E52]">Craft Type:</span>
+          <span className="mr-2 text-xs font-semibold text-[#6C5E52]">{t('directory.craftTypeLabel')}</span>
           {CRAFT_TYPES.map((type) => (
             <button
               key={type}
@@ -187,7 +224,9 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
                   : 'bg-[#F7F2E8] text-[#6C5E52] hover:bg-[#E9DDC8] hover:text-[#3E342B]'
               }`}
             >
-              {type === 'Paintings & Drawings' ? 'Paintings' : type}
+              {type === 'Paintings & Drawings'
+                ? t('common.categories.Paintings')
+                : t(`common.categories.${type}`, { defaultValue: type })}
             </button>
           ))}
         </div>
@@ -197,10 +236,14 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
       {enrichedAndSortedArtisans.length === 0 ? (
         <div className="rounded-xl border border-[#DFD3BF] bg-white p-12 text-center">
           <p className="font-display text-lg font-semibold text-[#3E342B]">
-            No artisans match {cityFilter !== 'All' ? `${cityFilter} and ` : ''}your current filters.
+            {t('directory.emptyTitle', {
+              cityPart: cityFilter !== 'All' ? t('directory.emptyCityPrefix', { city: cityFilter }) : '',
+            })}
           </p>
           <p className="mt-1 text-xs text-[#6C5E52]">
-            Switch back to All Cities with Nearest First sorting to see the closest workshops to {userLocation.isGpsActive ? 'your location' : userLocation.city}.
+            {t('directory.emptyBody', {
+              location: userLocation.isGpsActive ? t('directory.yourLocation') : userLocation.city,
+            })}
           </p>
           <button
             type="button"
@@ -212,22 +255,22 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
             }}
             className="mt-4 rounded-lg bg-[#8B5E3C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#744C2F]"
           >
-            Reset Directory Filters
+            {t('directory.resetFilters')}
           </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          {enrichedAndSortedArtisans.map(({ artisan, distanceKm, rating }) => (
+          {enrichedAndSortedArtisans.map(({ artisan, displayArtisan, distanceKm, rating }) => (
             <article
               key={artisan.id}
               className="flex flex-col justify-between overflow-hidden rounded-xl border border-[#DFD3BF] bg-white"
             >
-              <CraftArtwork artworkKey={artisan.portraitKey} title={artisan.name} />
+              <CraftArtwork artworkKey={artisan.portraitKey} title={displayArtisan.name} />
               <div className="flex flex-1 flex-col justify-between p-5">
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold text-[#5E5C3E]">
-                      {artisan.craftTradition}
+                      {displayArtisan.craftTradition}
                     </p>
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#F7F2E8] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#3E342B]">
                       <Star className="h-3 w-3 fill-[#D4A017] text-[#D4A017]" />
@@ -235,13 +278,25 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
                     </span>
                   </div>
                   <h2 className="mt-1 font-display text-xl font-semibold text-[#3E342B]">
-                    {artisan.name}
+                    {displayArtisan.name}
                   </h2>
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <div className="mt-1.5">
+                    {artisan.verifiedDirect ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[#2A6F68]/25 bg-[#2A6F68]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#2A6F68]">
+                        <ShieldCheck className="h-3 w-3 shrink-0" />
+                        <span>{t('common.verifiedArtisan')}</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center rounded-full border border-[#DFD3BF] bg-[#F7F2E8] px-2.5 py-0.5 text-[11px] font-medium text-[#6C5E52]">
+                        {t('common.verificationPending')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                     <p className="flex items-center gap-1 text-xs text-[#6C5E52]">
                       <MapPin className="h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
                       <span>
-                        {artisan.city}, {artisan.state}
+                        {displayArtisan.city}, {displayArtisan.state}
                       </span>
                     </p>
                     <span
@@ -252,11 +307,13 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
                       }`}
                     >
                       <Navigation className="h-2.5 w-2.5" />
-                      {formatDistanceKm(distanceKm)}
+                      {formatDistanceKm(distanceKm, (distance) =>
+                        t('directory.kmAway', { distance }),
+                      )}
                     </span>
                   </div>
                   <p className="mt-2.5 line-clamp-3 text-sm leading-relaxed text-[#6C5E52]">
-                    {artisan.bio}
+                    {displayArtisan.bio}
                   </p>
                 </div>
 
@@ -267,7 +324,7 @@ export const ArtisanDirectoryView: React.FC<ArtisanDirectoryViewProps> = ({
                     className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-4 py-2.5 text-xs font-semibold text-[#3E342B] transition-colors hover:bg-[#8B5E3C] hover:text-white"
                   >
                     <Store className="h-3.5 w-3.5" />
-                    <span>View Storefront</span>
+                    <span>{t('common.viewStorefront')}</span>
                   </button>
                 </div>
               </div>

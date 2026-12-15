@@ -3,6 +3,18 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
+import { createClient } from '@supabase/supabase-js';
+import {
+  createInterpretDesignHandler,
+  createRefineDesignHandler,
+  type AiDesignDependencies,
+} from './server/aiDesignHandlers.ts';
+import {
+  createTranslateContentHandler,
+  verifySupabasePrivateAccess,
+  type AiTranslateDependencies,
+} from './server/aiTranslateHandler.ts';
+import { PRIVATE_CONTENT_ENTITY_TYPES } from './src/utils/translationUtils.ts';
 import {
   SEED_ARTISANS,
   SEED_CUSTOM_REQUESTS,
@@ -17,7 +29,7 @@ import type {
   Product,
 } from './src/types/craftmitra.ts';
 
-dotenv.config();
+dotenv.config({ path: ['.env.local', '.env'] });
 
 interface DbState {
   artisans: Artisan[];
@@ -99,6 +111,20 @@ function saveDb(state: DbState): void {
   fs.writeFileSync(DB_FILE, JSON.stringify(state, null, 2), 'utf-8');
 }
 
+function getConfiguredGeminiModel(
+  envVarName:
+    | 'GEMINI_SEARCH_MODEL'
+    | 'GEMINI_DESIGN_MODEL'
+    | 'GEMINI_REFINE_MODEL'
+    | 'GEMINI_TRANSLATE_MODEL',
+  fallbackModel = 'gemini-4-hydrogen',
+): string {
+  const specific = process.env[envVarName]?.trim();
+  if (specific) return specific;
+  const shared = process.env.GEMINI_MODEL?.trim();
+  return shared || fallbackModel;
+}
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -149,7 +175,7 @@ async function startServer() {
           : ['Gifts'],
       portraitKey: payload.portraitKey || 'artisan-potter',
       upcyclesWaste: Boolean(payload.upcyclesWaste),
-      verifiedDirect: true,
+      verifiedDirect: false,
     };
     db.artisans.unshift(newArtisan);
     saveDb(db);
@@ -505,7 +531,7 @@ Return the best matching product IDs ranked from strongest match to weakest matc
       });
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: getConfiguredGeminiModel('GEMINI_SEARCH_MODEL'),
         contents: { parts },
         config: {
           responseMimeType: 'application/json',
@@ -595,7 +621,7 @@ Rules for threeDConfig:
       });
 
       const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: getConfiguredGeminiModel('GEMINI_DESIGN_MODEL', 'gemini-3.8-flash'),
         contents: { parts },
         config: {
           responseMimeType: 'application/json',
@@ -656,6 +682,141 @@ Rules for threeDConfig:
       res.status(500).json({ error: message });
     }
   });
+
+  const aiDesignDeps: AiDesignDependencies = {
+    getConfiguredModel: getConfiguredGeminiModel,
+    getArtisans: () => ensureDb().artisans,
+    timeoutMs: Number(process.env.GEMINI_TIMEOUT_MS) || 120_000,
+    generateWithModel: async ({ model, parts, responseSchema, signal }) => {
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema,
+          abortSignal: signal,
+        },
+      });
+      return { text: response.text };
+    },
+  };
+
+  app.post('/api/ai/design/interpret', createInterpretDesignHandler(aiDesignDeps));
+  app.post('/api/ai/design/refine', createRefineDesignHandler(aiDesignDeps));
+
+  const supabaseUrl = process.env.VITE_SUPABASE_URL?.trim();
+  const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY?.trim();
+  const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const hasServerSupabase =
+    Boolean(supabaseUrl) &&
+    Boolean(supabaseAnonKey) &&
+    !supabaseUrl!.includes('YOUR_SUPABASE_URL') &&
+    !supabaseUrl!.includes('your-project.supabase.co');
+
+  const createRequestSupabaseClient = (authToken?: string) => {
+    if (!hasServerSupabase || !supabaseUrl || !supabaseAnonKey) return null;
+    return createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      ...(authToken
+        ? { global: { headers: { Authorization: `Bearer ${authToken}` } } }
+        : {}),
+    });
+  };
+
+  const serverWriteSupabase =
+    hasServerSupabase && supabaseUrl && supabaseServiceKey
+      ? createClient(supabaseUrl, supabaseServiceKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        })
+      : null;
+
+  const aiTranslateDeps: AiTranslateDependencies = {
+    getConfiguredModel: getConfiguredGeminiModel,
+    timeoutMs: Number(process.env.GEMINI_TIMEOUT_MS) || 60_000,
+    publicCacheFilePath: path.join(DATA_DIR, 'craftmitra-translations.json'),
+    generateWithModel: aiDesignDeps.generateWithModel,
+    verifyPrivateEntityAccess: hasServerSupabase
+      ? async ({ entityType, entityId, authToken }) => {
+          const client = createRequestSupabaseClient(authToken);
+          return verifySupabasePrivateAccess({
+            client,
+            entityType,
+            entityId,
+            authToken,
+          });
+        }
+      : undefined,
+    readFromDatabase: hasServerSupabase
+      ? async ({ entityType, entityId, targetLang, authToken }) => {
+          if (PRIVATE_CONTENT_ENTITY_TYPES.has(entityType) && !authToken) {
+            return [];
+          }
+          const client = createRequestSupabaseClient(authToken);
+          if (!client) return [];
+          const { data, error } = await client
+            .from('content_translations')
+            .select(
+              'entity_type, entity_id, field_name, source_lang, source_hash, target_lang, translated_text, is_transliterated, status, model_name, updated_at',
+            )
+            .eq('entity_type', entityType)
+            .eq('entity_id', entityId)
+            .eq('target_lang', targetLang)
+            .eq('status', 'ready');
+
+          if (error || !data) return [];
+          return data.map((row: any) => {
+            let decoded: unknown = row.translated_text;
+            if (row.field_name === 'craft_dna' || row.field_name === 'design_blueprint') {
+              try {
+                decoded = JSON.parse(row.translated_text);
+              } catch {
+                decoded = row.translated_text;
+              }
+            }
+            return {
+              entityType: row.entity_type,
+              entityId: row.entity_id,
+              fieldName: row.field_name,
+              sourceLang: row.source_lang,
+              sourceHash: row.source_hash,
+              targetLang: row.target_lang,
+              translatedValue: decoded,
+              isTransliterated: Boolean(row.is_transliterated),
+              status: 'ready' as const,
+              modelName: row.model_name || 'supabase-cache',
+              updatedAt: row.updated_at || new Date().toISOString(),
+            };
+          });
+        }
+      : undefined,
+    writeToDatabase: serverWriteSupabase
+      ? async (records) => {
+          const persistable = records.filter((r) => !r.entityId.startsWith('ai-blueprint-'));
+          if (persistable.length === 0) return;
+          const rows = persistable.map((r) => ({
+            entity_type: r.entityType,
+            entity_id: r.entityId,
+            field_name: r.fieldName,
+            source_lang: r.sourceLang,
+            source_hash: r.sourceHash,
+            target_lang: r.targetLang,
+            translated_text:
+              typeof r.translatedValue === 'string'
+                ? r.translatedValue
+                : JSON.stringify(r.translatedValue),
+            is_transliterated: r.isTransliterated,
+            status: 'ready',
+            model_name: r.modelName,
+          }));
+          await serverWriteSupabase
+            .from('content_translations')
+            .upsert(rows, { onConflict: 'entity_type,entity_id,field_name,target_lang' });
+        }
+      : undefined,
+  };
+
+  app.post('/api/ai/translate', createTranslateContentHandler(aiTranslateDeps));
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

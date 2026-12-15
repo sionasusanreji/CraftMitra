@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 
 export interface LocalMapPin {
   id: string;
@@ -39,6 +40,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
   radiusKm,
   onSelectPin,
 }) => {
+  const { t } = useTranslation();
   const originPoint = projectIndia(origin.lat, origin.lng);
   const ringRadius =
     radiusKm === null ? null : radiusKm <= 300 ? 42 : 95;
@@ -49,7 +51,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
         viewBox="0 0 420 460"
         className="max-h-[410px] w-full select-none outline-none focus:outline-none"
         role="img"
-        aria-label="Interactive map of CraftMitra artisan workshops across India"
+        aria-label={t('directory.mapAria')}
       >
         {[100, 180, 260, 340].map((y) => (
           <line
@@ -127,7 +129,7 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
               origin.isGpsActive ? 'fill-[#2A6F68]' : 'fill-[#3E342B]'
             }`}
           >
-            {origin.isGpsActive ? 'Live GPS' : origin.label.split(',')[0]}
+            {origin.isGpsActive ? t('directory.liveGpsShort') : origin.label.split(',')[0]}
           </text>
         </g>
 
@@ -145,7 +147,10 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
               onMouseDown={(e) => e.preventDefault()}
               role="button"
               tabIndex={0}
-              aria-label={`Focus ${pin.sublabel} in ${pin.label}`}
+              aria-label={t('directory.focusPinAria', {
+                workshop: pin.sublabel,
+                city: pin.label,
+              })}
               aria-pressed={isSelected}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -192,15 +197,15 @@ export const LocalMapCanvas: React.FC<LocalMapCanvasProps> = ({
       <div className="mt-2 flex flex-wrap items-center justify-center gap-4 text-[11px] font-medium text-[#6C5E52]">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-[#8B5E3C]" />
-          Heritage Studio
+          {t('directory.heritageStudioLegend')}
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-[#A3A17A]" />
-          Upcycling Workshop
+          {t('directory.upcyclingWorkshopLegend')}
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-[#3E342B]" />
-          Your Origin
+          {t('directory.yourOriginLegend')}
         </span>
       </div>
     </div>

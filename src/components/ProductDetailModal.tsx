@@ -9,6 +9,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { CraftArtwork } from './CraftArtwork';
 import { Craft3DViewer } from './Craft3DViewer';
 import { CustomStudioSection } from './CustomStudioSection';
@@ -65,6 +66,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onSubmitCustomOrder,
   onNavigateOrders,
 }) => {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<ProductDetailTab>(initialTab);
   const [customNote, setCustomNote] = useState('');
   const [addedFeedback, setAddedFeedback] = useState(false);
@@ -106,7 +108,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   : 'text-[#6C5E52] hover:text-[#3E342B]'
               }`}
             >
-              Overview & Craft DNA
+              {t('product.overviewCraftDnaTab')}
             </button>
             <button
               type="button"
@@ -118,7 +120,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               }`}
             >
               <Box className="h-3.5 w-3.5" />
-              <span>3D Model Preview</span>
+              <span>{t('product.threeDModelPreview')}</span>
             </button>
             <button
               type="button"
@@ -130,14 +132,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>AI Custom Design</span>
+              <span>{t('product.aiCustomDesignTab')}</span>
             </button>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close product detail"
+            aria-label={t('product.closeProductModalAria')}
             className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#DFD3BF] bg-white text-[#3E342B] hover:bg-[#E9DDC8]"
           >
             <X className="h-4 w-4" />
@@ -183,19 +185,25 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               <div className="rounded-xl border border-[#DFD3BF] bg-white p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E9DDC8] pb-4">
                   <div>
-                    <p className="text-xs font-medium text-[#6C5E52]">Verified Provenance Ledger</p>
+                    <p className="text-xs font-medium text-[#6C5E52]">
+                      {t('product.verifiedProvenanceLedger')}
+                    </p>
                     <h3 className="font-display text-xl font-semibold text-[#3E342B]">
-                      Craft DNA
+                      {t('product.verifiedCraftDna')}
                     </h3>
                   </div>
                   <span className="font-mono text-xs font-medium tabular-nums text-[#8B5E3C]">
-                    {product.craftDna.artisanSharePercent}% Direct to Artisan
+                    {t('product.directToWorkshopPercent', {
+                      percent: product.craftDna.artisanSharePercent,
+                    })}
                   </span>
                 </div>
 
                 <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <p className="text-xs font-semibold text-[#3E342B]">Raw Materials</p>
+                    <p className="text-xs font-semibold text-[#3E342B]">
+                      {t('product.rawMaterialsLabel')}
+                    </p>
                     <ul className="mt-1.5 space-y-1 text-sm text-[#6C5E52]">
                       {product.craftDna.materials.map((m) => (
                         <li key={m} className="flex items-start gap-2">
@@ -207,12 +215,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
 
                   <div>
-                    <p className="text-xs font-semibold text-[#3E342B]">Traditional Techniques</p>
+                    <p className="text-xs font-semibold text-[#3E342B]">
+                      {t('product.traditionalTechniques')}
+                    </p>
                     <ul className="mt-1.5 space-y-1 text-sm text-[#6C5E52]">
-                      {product.craftDna.techniques.map((t) => (
-                        <li key={t} className="flex items-start gap-2">
+                      {product.craftDna.techniques.map((tech) => (
+                        <li key={tech} className="flex items-start gap-2">
                           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
-                          <span>{t}</span>
+                          <span>{tech}</span>
                         </li>
                       ))}
                     </ul>
@@ -221,21 +231,24 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
                 <div className="mt-5 grid grid-cols-3 gap-3 border-t border-[#E9DDC8] pt-4">
                   <div>
-                    <p className="text-xs text-[#6C5E52]">Crafting Time</p>
+                    <p className="text-xs text-[#6C5E52]">{t('product.craftingTimeLabel')}</p>
                     <p className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#3E342B]">
-                      {product.craftDna.laborHours} hrs
+                      {t('product.hoursByHand', { hours: product.craftDna.laborHours })}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-[#6C5E52]">Dimensions</p>
+                    <p className="text-xs text-[#6C5E52]">{t('product.dimensionsShortLabel')}</p>
                     <p className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#3E342B]">
                       {product.dimensions}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-[#6C5E52]">Dispatch Window</p>
+                    <p className="text-xs text-[#6C5E52]">{t('product.dispatchWindowLabel')}</p>
                     <p className="mt-0.5 font-mono text-sm font-medium tabular-nums text-[#3E342B]">
-                      {product.leadTimeDays} days
+                      {t('product.daysWeight', {
+                        days: product.leadTimeDays,
+                        grams: product.weightGrams,
+                      })}
                     </p>
                   </div>
                 </div>
@@ -244,11 +257,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <div className="mt-4 flex items-start gap-2.5 rounded-lg bg-[#E9DDC8] p-3 text-xs text-[#3E342B]">
                     <Recycle className="mt-0.5 h-4 w-4 shrink-0 text-[#5E5C3E]" />
                     <div>
-                      <span className="font-semibold">Trash into Art Impact: </span>
+                      <span className="font-semibold">{t('product.trashImpactLabel')} </span>
                       <span>
                         {product.craftDna.sustainabilityNote}
                         {product.craftDna.wasteDivertedKg
-                          ? ` (${product.craftDna.wasteDivertedKg} kg waste reclaimed)`
+                          ? t('product.reclaimedKgParens', {
+                              kg: product.craftDna.wasteDivertedKg,
+                            })
                           : ''}
                       </span>
                     </div>
@@ -257,15 +272,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
                 <div className="mt-5 border-t border-[#E9DDC8] pt-4">
                   <p className="text-xs font-semibold text-[#3E342B]">
-                    Why Handmade Outlasts Mass-Produced
+                    {t('product.whyHandmadeOutlasts')}
                   </p>
                   <div className="mt-2.5 overflow-hidden rounded-lg border border-[#DFD3BF]">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-[#E9DDC8] text-[#3E342B]">
                         <tr>
-                          <th className="px-3 py-2 font-semibold">CraftMitra Direct</th>
+                          <th className="px-3 py-2 font-semibold">
+                            {t('product.craftMitraDirectColumn')}
+                          </th>
                           <th className="px-3 py-2 font-semibold text-[#6C5E52]">
-                            Factory Mass-Produced
+                            {t('product.colMassProduced')}
                           </th>
                         </tr>
                       </thead>
@@ -289,8 +306,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <div className="space-y-6 lg:col-span-5">
               <div className="sticky top-24 rounded-xl border border-[#DFD3BF] bg-white p-6">
                 <p className="text-xs font-medium text-[#6C5E52]">
-                  {product.stock > 0 ? `${product.stock} pieces ready in atelier` : 'Made to order'}
-                  {product.customizable ? ' · Customizable' : ''}
+                  {product.stock > 0
+                    ? t('product.readyInWorkshop', { count: product.stock })
+                    : t('common.madeToOrder')}
+                  {product.customizable ? ` · ${t('common.customizable')}` : ''}
                 </p>
 
                 <h2
@@ -306,7 +325,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     ₹{product.priceINR.toLocaleString('en-IN')}
                   </span>
                   <span className="text-xs text-[#6C5E52]">
-                    Free eco-packed shipping over ₹2,500
+                    {t('product.freeShippingThreshold')}
                   </span>
                 </div>
 
@@ -318,7 +337,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <div className="mt-5 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <p className="text-xs text-[#6C5E52]">Direct from Workshop</p>
+                        <p className="text-xs text-[#6C5E52]">
+                          {t(`common.galleryTypes.${artisan.galleryType}`, {
+                            defaultValue: artisan.galleryType,
+                          })}
+                        </p>
                         <p className="font-display text-base font-semibold text-[#3E342B]">
                           {artisan.name}
                         </p>
@@ -334,7 +357,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                         onClick={() => onViewArtisan(artisan)}
                         className="whitespace-nowrap text-xs font-semibold text-[#8B5E3C] hover:underline"
                       >
-                        View Storefront
+                        {t('common.viewStorefront')}
                       </button>
                     </div>
                   </div>
@@ -346,14 +369,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       htmlFor="pdp-custom-note"
                       className="block text-xs font-semibold text-[#3E342B]"
                     >
-                      Optional Personalization Note
+                      {t('product.personalizationNoteLabel')}
                     </label>
                     <textarea
                       id="pdp-custom-note"
                       rows={2}
                       value={customNote}
                       onChange={(e) => setCustomNote(e.target.value)}
-                      placeholder="E.g. Warm cobalt rim, gift note inside cotton-rag box..."
+                      placeholder={t('product.personalizationPlaceholder')}
                       className="mt-1.5 w-full rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-3 py-2 text-sm text-[#3E342B] placeholder:text-[#8A7B6D] focus:border-[#8B5E3C] focus:outline-none"
                     />
                   </div>
@@ -371,14 +394,18 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     }`}
                   >
                     {isOwnListing ? (
-                      <span>Your Listing — Add to Cart Disabled</span>
+                      <span>{t('product.ownListingDisabledBtn')}</span>
                     ) : addedFeedback ? (
                       <>
                         <Check className="h-4 w-4" />
-                        <span>Added to Shopping Bag</span>
+                        <span>{t('product.addedToBagBtn')}</span>
                       </>
                     ) : (
-                      <span>Add to Bag — ₹{product.priceINR.toLocaleString('en-IN')}</span>
+                      <span>
+                        {t('product.addToBagPriceBtn', {
+                          price: product.priceINR.toLocaleString('en-IN'),
+                        })}
+                      </span>
                     )}
                   </button>
 
@@ -388,7 +415,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] px-5 py-2.5 text-sm font-medium text-[#3E342B] transition-colors hover:bg-[#E9DDC8]"
                   >
                     <Sparkles className="h-4 w-4 text-[#8B5E3C]" />
-                    <span>Open AI Custom Design & 3D Studio</span>
+                    <span>{t('product.openCustomizerDrawerBtn')}</span>
                   </button>
                 </div>
               </div>
