@@ -1,959 +1,591 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import fs from 'fs';
+import path from 'path';
+import { Type } from '@google/genai';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Request, Response } from 'express';
-import { Type, type Schema } from '@google/genai';
-import type { SupportedLanguage } from '../src/types/craftmitra.ts';
 import {
-  computeContentSourceHash,
-  detectNativeScriptLanguage,
+  buildFieldCacheKey,
+  computeSourceHash,
+  isTargetTranslationLanguage,
+  LANGUAGE_METADATA,
   PRIVATE_CONTENT_ENTITY_TYPES,
-  PUBLIC_CONTENT_ENTITY_TYPES,
-  SUPPORTED_CONTENT_LANGUAGES,
-  validateTranslatedFieldValue,
-  type ContentEntityType,
-  type SourceLanguageCode,
-  type TranslationFieldInput,
-  type TranslationFieldMode,
-  type TranslationFieldResult,
+  type TargetTranslationLanguage,
+  type TranslateEntityInput,
+  type TranslationRecord,
 } from '../src/utils/translationUtils.ts';
-import {
-  buildGlossaryInstructions,
-  LANGUAGE_DISPLAY_NAMES,
-} from './craftGlossary.ts';
-import { classifyGeminiError, type AiGenerateFn } from './aiDesignHandlers.ts';
-
-export interface CachedTranslationRecord {
-  entityType: ContentEntityType;
-  entityId: string;
-  fieldName: string;
-  sourceLang: SourceLanguageCode;
-  sourceHash: string;
-  targetLang: SupportedLanguage;
-  translatedValue: unknown;
-  isTransliterated: boolean;
-  status: 'ready';
-  modelName: string;
-  updatedAt: string;
-}
-
-export interface PrivateAccessVerificationResult {
-  allowed: boolean;
-  userScopeKey?: string;
-  reason?: string;
-}
+import type { GeminiModelEnvVar } from './aiDesignHandlers.ts';
 
 export interface AiTranslateDependencies {
-  generateWithModel: AiGenerateFn;
-  getConfiguredModel: (
-    envVarName:
-      | 'GEMINI_SEARCH_MODEL'
-      | 'GEMINI_DESIGN_MODEL'
-      | 'GEMINI_REFINE_MODEL'
-      | 'GEMINI_TRANSLATE_MODEL',
-    fallbackModel?: string,
-  ) => string;
-  timeoutMs?: number;
-  publicCacheFilePath?: string | null;
-  maxMemoryCacheEntries?: number;
-  rateLimitMaxRequests?: number;
-  rateLimitWindowMs?: number;
-  quotaCooldownMs?: number;
-  readFromDatabase?: (params: {
-    entityType: ContentEntityType;
-    entityId: string;
-    targetLang: SupportedLanguage;
-    authToken?: string;
-  }) => Promise<CachedTranslationRecord[]>;
-  writeToDatabase?: (records: CachedTranslationRecord[]) => Promise<void>;
+  getConfiguredModel: (envVarName: GeminiModelEnvVar, fallbackModel?: string) => string;
+  timeoutMs: number;
+  publicCacheFilePath: string;
+  generateWithModel: (params: {
+    model: string;
+    parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
+    responseSchema: Record<string, unknown>;
+    signal?: AbortSignal;
+  }) => Promise<{ text?: string }>;
   verifyPrivateEntityAccess?: (params: {
-    entityType: ContentEntityType;
+    entityType: string;
     entityId: string;
     authToken?: string;
-  }) => Promise<PrivateAccessVerificationResult>;
+  }) => Promise<boolean>;
+  readFromDatabase?: (params: {
+    entityType: string;
+    entityId: string;
+    targetLang: TargetTranslationLanguage;
+    authToken?: string;
+  }) => Promise<TranslationRecord[]>;
+  writeToDatabase?: (records: TranslationRecord[]) => Promise<void>;
 }
 
-const DEFAULT_TRANSLATE_MODEL = 'gemini-3.8-flash';
-const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_FIELDS_PER_REQUEST = 12;
-const MAX_TOTAL_PAYLOAD_CHARS = 12_000;
-const DEFAULT_MAX_MEMORY_CACHE_ENTRIES = 600;
-const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 30;
-const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
-const DEFAULT_QUOTA_COOLDOWN_MS = 60_000;
-
-const ALLOWED_MODES = new Set<TranslationFieldMode>([
-  'translate',
-  'transliterate',
-  'craft_dna',
-  'design_blueprint',
-]);
-
-function getClientIpKey(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip || 'local';
+interface PendingFieldItem {
+  entityType: string;
+  entityId: string;
+  fieldName: string;
+  sourceLang: string;
+  sourceHash: string;
+  sourceValue: unknown;
 }
 
-function getBearerToken(req: Request): string | undefined {
-  const header = req.headers.authorization;
-  if (typeof header === 'string' && header.startsWith('Bearer ')) {
-    const token = header.slice('Bearer '.length).trim();
-    return token || undefined;
-  }
-  return undefined;
-}
-
-function resolveFallbackModel(primaryModel: string): string | null {
-  if (primaryModel === 'gemini-3.8-flash') return 'gemini-4-hydrogen';
-  if (primaryModel === 'gemini-4-hydrogen') return 'gemini-3.8-flash';
-  return 'gemini-4-hydrogen';
-}
-
-function loadPublicDiskCache(
-  filePath: string | null | undefined,
-): Map<string, CachedTranslationRecord> {
-  const cache = new Map<string, CachedTranslationRecord>();
-  if (!filePath) return cache;
+function readPublicCache(filePath: string): Record<string, TranslationRecord> {
   try {
-    if (!fs.existsSync(filePath)) return cache;
+    if (!fs.existsSync(filePath)) return {};
     const raw = fs.readFileSync(filePath, 'utf-8');
-    const parsed = JSON.parse(raw) as Record<string, CachedTranslationRecord>;
-    if (!parsed || typeof parsed !== 'object') return cache;
-    for (const [k, rec] of Object.entries(parsed)) {
-      if (
-        rec &&
-        PUBLIC_CONTENT_ENTITY_TYPES.has(rec.entityType) &&
-        typeof rec.sourceHash === 'string' &&
-        rec.status === 'ready'
-      ) {
-        cache.set(k, rec);
-      }
-    }
+    if (!raw.trim()) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, TranslationRecord>;
   } catch {
-    // Corrupt disk cache safely ignored; rebuilt lazily on demand.
+    return {};
   }
-  return cache;
 }
 
-function savePublicDiskCache(
-  filePath: string | null | undefined,
-  cache: Map<string, CachedTranslationRecord>,
-): void {
-  if (!filePath) return;
+function writePublicCache(filePath: string, records: TranslationRecord[]): void {
+  if (records.length === 0) return;
+  let tmpPath: string | null = null;
   try {
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const publicOnly: Record<string, CachedTranslationRecord> = {};
-    for (const [key, rec] of cache.entries()) {
-      if (PUBLIC_CONTENT_ENTITY_TYPES.has(rec.entityType) && rec.status === 'ready') {
-        publicOnly[key] = rec;
+    const current = readPublicCache(filePath);
+    for (const record of records) {
+      if (PRIVATE_CONTENT_ENTITY_TYPES.has(record.entityType)) continue;
+      const cacheKey = buildFieldCacheKey(
+        record.entityType,
+        record.entityId,
+        record.fieldName,
+        record.targetLang,
+      );
+      current[cacheKey] = record;
+    }
+    tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(current, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+    tmpPath = null;
+  } catch {
+    // Non-fatal cache write failure
+  } finally {
+    if (tmpPath) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore temp cleanup failure
       }
     }
-    fs.writeFileSync(filePath, JSON.stringify(publicOnly, null, 2), 'utf-8');
-  } catch {
-    // Non-fatal; in-memory cache remains active.
   }
 }
 
-const TRANSLATION_RESPONSE_SCHEMA: Schema = {
+function getErrorStatusCode(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const record = err as Record<string, unknown>;
+  if (typeof record.status === 'number') return record.status;
+  if (typeof record.code === 'number') return record.code;
+  if (record.error && typeof record.error === 'object') {
+    const nested = record.error as Record<string, unknown>;
+    if (typeof nested.code === 'number') return nested.code;
+    if (typeof nested.status === 'number') return nested.status;
+  }
+  return undefined;
+}
+
+function isQuotaExhaustedError(err: unknown): boolean {
+  const status = getErrorStatusCode(err);
+  if (status === 429) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('too many requests') ||
+    msg.includes('rate limit') ||
+    msg.includes('rate_limit')
+  );
+}
+
+function isTransientModelError(err: unknown): boolean {
+  if (isQuotaExhaustedError(err)) return false;
+  const status = getErrorStatusCode(err);
+  if (status === 503 || status === 404 || status === 502 || status === 504) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('404') ||
+    msg.includes('502') ||
+    msg.includes('504') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('not found') ||
+    msg.includes('model_not_found')
+  );
+}
+
+export async function verifySupabasePrivateAccess(params: {
+  client: SupabaseClient | null;
+  entityType: string;
+  entityId: string;
+  authToken?: string;
+}): Promise<boolean> {
+  const { client, entityType, entityId, authToken } = params;
+  if (!PRIVATE_CONTENT_ENTITY_TYPES.has(entityType)) return true;
+  if (!authToken || !client) return false;
+
+  try {
+    const {
+      data: { user },
+      error: authErr,
+    } = await client.auth.getUser(authToken);
+    if (authErr || !user) return false;
+
+    if (entityType === 'design_blueprint' || entityType === 'custom_design') {
+      if (entityId.startsWith('ai-blueprint-')) return true;
+      const { data } = await client
+        .from('saved_custom_designs')
+        .select('id')
+        .eq('id', entityId)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (data) return true;
+
+      const { data: reqData } = await client
+        .from('custom_order_requests')
+        .select('id')
+        .eq('id', entityId)
+        .maybeSingle();
+      return Boolean(reqData);
+    }
+
+    if (entityType === 'order') {
+      const { data } = await client
+        .from('orders')
+        .select('id')
+        .eq('id', entityId)
+        .maybeSingle();
+      return Boolean(data);
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const TRANSLATION_BATCH_SCHEMA: Record<string, unknown> = {
   type: Type.OBJECT,
   properties: {
-    detectedSourceLang: { type: Type.STRING },
-    translations: {
+    items: {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
         properties: {
-          fieldName: { type: Type.STRING },
+          key: { type: Type.STRING },
           translatedJson: { type: Type.STRING },
+          isTransliterated: { type: Type.BOOLEAN },
         },
-        required: ['fieldName', 'translatedJson'],
+        required: ['key', 'translatedJson'],
       },
     },
   },
-  required: ['detectedSourceLang', 'translations'],
+  required: ['items'],
 };
 
-function buildTranslationPrompt(params: {
-  entityType: ContentEntityType;
-  targetLang: SupportedLanguage;
-  fields: Array<{
-    fieldName: string;
-    value: unknown;
-    mode: TranslationFieldMode;
-    detectedScript: SourceLanguageCode;
-  }>;
-}): string {
-  const targetLabel = LANGUAGE_DISPLAY_NAMES[params.targetLang];
-  const glossaryBlock = buildGlossaryInstructions(params.targetLang);
+type DecodeResult = { ok: true; value: unknown } | { ok: false };
 
-  const payloadFields = params.fields.map((f) => ({
-    fieldName: f.fieldName,
-    mode: f.mode,
-    detectedScript: f.detectedScript,
-    originalJson: JSON.stringify(f.value),
-  }));
+function decodeTranslatedValue(rawJsonOrText: string, sourceValue: unknown): DecodeResult {
+  const trimmed = rawJsonOrText.trim();
+  if (!trimmed) {
+    return { ok: false };
+  }
 
-  return `You are CraftMitra's expert Indian handicraft & artisanal marketplace translator.
-Translate the requested marketplace fields accurately into ${targetLabel} (target code: "${params.targetLang}").
+  if (typeof sourceValue === 'string') {
+    if (
+      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      trimmed === 'null'
+    ) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed === 'string') {
+          return parsed.trim() ? { ok: true, value: parsed } : { ok: false };
+        }
+        if (parsed === null) {
+          return { ok: false };
+        }
+      } catch {
+        // Fall through to raw trimmed string
+      }
+    }
+    return { ok: true, value: trimmed };
+  }
 
-MANDATORY RULES:
-1. Preserve meaning, cultural craft context, natural phrasing, prices (₹...), numbers, measurements/units, URLs, and IDs. Do NOT fabricate details.
-2. For any field with mode="transliterate" (e.g. artisan personal names, studio proper names): perform PHONETIC TRANSLITERATION ONLY into ${targetLabel}'s script so the pronunciation stays faithful. NEVER semantically translate personal names.
-3. For mode="craft_dna": originalJson is a JSON object. Return valid JSON in translatedJson with the EXACT SAME keys ("materials", "techniques", "origin", "sustainabilityNote", "massProducedContrast") and EXACT SAME array lengths. Translate only text values, preserving array count and order.
-4. For mode="design_blueprint": originalJson is a JSON object. Return valid JSON in translatedJson with the EXACT SAME keys and array lengths ("title", "description", "handicraftType", "suggestedMaterial", "finishAndTexture", "primaryColorName", "secondaryColorName", "patternsAndDetails", "traditionalInfluences", "artisanInstructions", "previewReason", "conceptSlots"). Keep hex codes, numbers, and slot IDs unchanged.
-5. For mode="translate": originalJson is a JSON string. Return a JSON-encoded string in translatedJson (e.g. "\\"अनुवादित पाठ\\"").
-6. Use the standardized Craft Terminology Glossary for ${targetLabel} wherever those terms appear:
-${glossaryBlock}
-7. For detectedSourceLang: output one of "en", "hi", "kn", "ml", "ta", "te", "bn", or "unknown". Never assume Romanized Indic text is English unless genuinely English.
+  let parsedObj: unknown = null;
+  try {
+    parsedObj = JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        parsedObj = JSON.parse(trimmed.slice(start, end + 1));
+      } catch {
+        return { ok: false };
+      }
+    } else {
+      return { ok: false };
+    }
+  }
 
-Entity Type: ${params.entityType}
-Fields to translate:
-${JSON.stringify(payloadFields, null, 2)}
+  if (!parsedObj || typeof parsedObj !== 'object' || Array.isArray(parsedObj)) {
+    return { ok: false };
+  }
 
-Return ONLY valid JSON matching { "detectedSourceLang": string, "translations": [{ "fieldName": string, "translatedJson": string }] }.`;
+  if (sourceValue && typeof sourceValue === 'object' && !Array.isArray(sourceValue)) {
+    const sourceKeys = Object.keys(sourceValue as Record<string, unknown>);
+    if (sourceKeys.length > 0) {
+      const parsedKeys = Object.keys(parsedObj as Record<string, unknown>);
+      const hasAnyExpectedKey = sourceKeys.some((k) => parsedKeys.includes(k));
+      if (!hasAnyExpectedKey) {
+        return { ok: false };
+      }
+    }
+  }
+
+  return { ok: true, value: parsedObj };
+}
+
+function extractBearerToken(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (!header || typeof header !== 'string') return undefined;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match?.[1]?.trim() || undefined;
 }
 
 export function createTranslateContentHandler(deps: AiTranslateDependencies) {
-  const maxEntries = deps.maxMemoryCacheEntries ?? DEFAULT_MAX_MEMORY_CACHE_ENTRIES;
-  const rateLimitMax = deps.rateLimitMaxRequests ?? DEFAULT_RATE_LIMIT_MAX_REQUESTS;
-  const rateLimitWindowMs = deps.rateLimitWindowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS;
-  const quotaCooldownMs = deps.quotaCooldownMs ?? DEFAULT_QUOTA_COOLDOWN_MS;
-
-  const publicCache = loadPublicDiskCache(deps.publicCacheFilePath);
-  const privateCache = new Map<string, CachedTranslationRecord>();
-  const inFlightBatches = new Map<
-    string,
-    Promise<{
-      fields: TranslationFieldResult[];
-      fromCache: boolean;
-      fallbackUsed: boolean;
-      code?: string;
-    }>
-  >();
-  const rateLimitBuckets = new Map<string, number[]>();
-  let quotaCooldownUntil = 0;
-
-  function setBoundedCache(
-    map: Map<string, CachedTranslationRecord>,
-    key: string,
-    record: CachedTranslationRecord,
-  ) {
-    if (map.has(key)) {
-      map.delete(key);
-    } else if (map.size >= maxEntries) {
-      const oldestKey = map.keys().next().value;
-      if (oldestKey) map.delete(oldestKey);
-    }
-    map.set(key, record);
-  }
-
-  function makeCacheKey(
-    scopePrefix: string,
-    entityType: ContentEntityType,
-    entityId: string,
-    fieldName: string,
-    targetLang: SupportedLanguage,
-  ): string {
-    return `${scopePrefix}::${entityType}::${entityId}::${fieldName}::${targetLang}`;
-  }
-
-  function checkAndRecordRateLimit(ipKey: string): boolean {
-    const now = Date.now();
-    const prev = (rateLimitBuckets.get(ipKey) ?? []).filter(
-      (ts) => now - ts < rateLimitWindowMs,
-    );
-    if (prev.length >= rateLimitMax) {
-      rateLimitBuckets.set(ipKey, prev);
-      return false;
-    }
-    prev.push(now);
-    rateLimitBuckets.set(ipKey, prev);
-    return true;
-  }
-
-  return async (req: Request, res: Response) => {
-    const body = (req.body || {}) as {
-      entityType?: unknown;
-      entityId?: unknown;
-      targetLang?: unknown;
-      fields?: unknown;
+  return async (req: Request, res: Response): Promise<void> => {
+    const body = (req.body ?? {}) as {
+      targetLang?: string;
+      entities?: TranslateEntityInput[];
     };
 
-    const entityType =
-      typeof body.entityType === 'string'
-        ? (body.entityType.trim() as ContentEntityType)
-        : null;
-    const entityId = typeof body.entityId === 'string' ? body.entityId.trim() : '';
-    const targetLang =
-      typeof body.targetLang === 'string'
-        ? (body.targetLang.trim().toLowerCase() as SupportedLanguage)
-        : null;
-
-    if (
-      !entityType ||
-      (!PUBLIC_CONTENT_ENTITY_TYPES.has(entityType) &&
-        !PRIVATE_CONTENT_ENTITY_TYPES.has(entityType))
-    ) {
-      res.status(400).json({ error: 'Invalid or unsupported entityType.' });
-      return;
-    }
-
-    if (!entityId || entityId.length > 128) {
-      res.status(400).json({ error: 'Valid entityId (1–128 chars) is required.' });
-      return;
-    }
-
-    if (!targetLang || !SUPPORTED_CONTENT_LANGUAGES.has(targetLang)) {
-      res.status(400).json({ error: 'Unsupported targetLang.' });
-      return;
-    }
-
-    if (!Array.isArray(body.fields) || body.fields.length === 0) {
-      res.status(400).json({ error: 'At least one field to translate is required.' });
-      return;
-    }
-    if (body.fields.length > MAX_FIELDS_PER_REQUEST) {
+    const rawLang = typeof body.targetLang === 'string' ? body.targetLang.trim().toLowerCase() : '';
+    if (!isTargetTranslationLanguage(rawLang)) {
       res.status(400).json({
-        error: `Too many fields in one request (max ${MAX_FIELDS_PER_REQUEST}).`,
+        error: `Unsupported target language "${body.targetLang}". Expected one of: hi, kn, ml, ta, te, bn.`,
       });
       return;
     }
 
-    const normalizedFields: Array<{
-      fieldName: string;
-      value: unknown;
-      mode: TranslationFieldMode;
-      sourceLangHint?: SourceLanguageCode;
-      sourceHash: string;
-      detectedScript: SourceLanguageCode;
-    }> = [];
-
-    let totalChars = 0;
-    const seenFieldNames = new Set<string>();
-    for (const rawField of body.fields as TranslationFieldInput[]) {
-      if (!rawField || typeof rawField !== 'object') {
-        res.status(400).json({ error: 'Each field entry must be an object.' });
-        return;
-      }
-      const fieldName =
-        typeof rawField.fieldName === 'string' ? rawField.fieldName.trim() : '';
-      if (!fieldName || fieldName.length > 80) {
-        res.status(400).json({ error: 'Valid fieldName (1–80 chars) is required.' });
-        return;
-      }
-      if (seenFieldNames.has(fieldName)) {
-        res.status(400).json({ error: `Duplicate fieldName "${fieldName}" in request.` });
-        return;
-      }
-      seenFieldNames.add(fieldName);
-
-      const mode: TranslationFieldMode =
-        rawField.mode && ALLOWED_MODES.has(rawField.mode) ? rawField.mode : 'translate';
-      const serializedLen = JSON.stringify(rawField.value ?? '').length;
-      totalChars += serializedLen;
-      if (totalChars > MAX_TOTAL_PAYLOAD_CHARS) {
-        res.status(413).json({
-          error: `Translation payload exceeds ${MAX_TOTAL_PAYLOAD_CHARS} characters.`,
-        });
-        return;
-      }
-
-      const hint =
-        typeof rawField.sourceLangHint === 'string' &&
-        (rawField.sourceLangHint === 'unknown' ||
-          SUPPORTED_CONTENT_LANGUAGES.has(rawField.sourceLangHint))
-          ? rawField.sourceLangHint
-          : undefined;
-
-      normalizedFields.push({
-        fieldName,
-        value: rawField.value,
-        mode,
-        sourceLangHint: hint,
-        sourceHash: computeContentSourceHash(rawField.value),
-        detectedScript: detectNativeScriptLanguage(rawField.value, hint),
-      });
+    const targetLang: TargetTranslationLanguage = rawLang;
+    const entities = Array.isArray(body.entities) ? body.entities : [];
+    if (entities.length === 0) {
+      res.json({ targetLang, translations: [] });
+      return;
     }
 
-    const isPrivate = !PUBLIC_CONTENT_ENTITY_TYPES.has(entityType);
-    const authToken = getBearerToken(req);
+    const authToken = extractBearerToken(req);
+    const fileCache = readPublicCache(deps.publicCacheFilePath);
 
-    // Enforce strict access and cache isolation on private entities.
-    // Private entries never use a shared IP cache key; unverified/unauthenticated
-    // private sessions bypass server-side memory caching altogether.
-    let cacheScope = 'public';
-    let allowServerMemoryCache = true;
-    if (isPrivate) {
-      if (deps.verifyPrivateEntityAccess) {
-        const access = await deps.verifyPrivateEntityAccess({
-          entityType,
-          entityId,
-          authToken,
-        });
-        if (!access.allowed) {
-          res.status(authToken ? 403 : 401).json({
-            error: access.reason || 'Unauthorized access to private record translation.',
+    const readyTranslations: TranslationRecord[] = [];
+    const pendingItems: PendingFieldItem[] = [];
+
+    for (const entity of entities) {
+      if (!entity || !entity.entityType || !entity.entityId || !entity.fields) continue;
+      const entityType = String(entity.entityType);
+      const entityId = String(entity.entityId);
+      const sourceLang = String(entity.sourceLang || 'en');
+
+      if (PRIVATE_CONTENT_ENTITY_TYPES.has(entityType)) {
+        if (deps.verifyPrivateEntityAccess) {
+          const allowed = await deps.verifyPrivateEntityAccess({
+            entityType,
+            entityId,
+            authToken,
           });
-          return;
+          if (!allowed) {
+            continue;
+          }
         }
-        if (access.userScopeKey?.trim()) {
-          cacheScope = access.userScopeKey.trim();
-        } else if (authToken) {
-          cacheScope = `tok:${computeContentSourceHash(authToken).slice(0, 16)}`;
-        } else {
-          cacheScope = `ephemeral:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-          allowServerMemoryCache = false;
-        }
-      } else if (authToken) {
-        cacheScope = `tok:${computeContentSourceHash(authToken).slice(0, 16)}`;
-      } else {
-        cacheScope = `ephemeral:${Date.now()}:${Math.random().toString(36).slice(2)}`;
-        allowServerMemoryCache = false;
       }
-    }
 
-    const targetMap = isPrivate ? privateCache : publicCache;
-    const batchSignature = computeContentSourceHash(
-      normalizedFields.map((f) => ({
-        fieldName: f.fieldName,
-        sourceHash: f.sourceHash,
-        mode: f.mode,
-      })),
-    );
-    const inFlightKey = `${cacheScope}::${entityType}::${entityId}::${targetLang}::${batchSignature}`;
-
-    const existingPromise = inFlightBatches.get(inFlightKey);
-    if (existingPromise) {
-      const coalesced = await existingPromise;
-      res.json({
-        entityType,
-        entityId,
-        targetLang,
-        ...coalesced,
-      });
-      return;
-    }
-
-    const executeBatch = async (): Promise<{
-      fields: TranslationFieldResult[];
-      fromCache: boolean;
-      fallbackUsed: boolean;
-      code?: string;
-    }> => {
-      // Optional DB cache warm-up if memory cache missed
-      const uncachedInMem = normalizedFields.filter((f) => {
-        if (isPrivate && !allowServerMemoryCache) return true;
-        const key = makeCacheKey(cacheScope, entityType, entityId, f.fieldName, targetLang);
-        const hit = targetMap.get(key);
-        return !(hit && hit.sourceHash === f.sourceHash && hit.status === 'ready');
-      });
-
-      if (uncachedInMem.length > 0 && deps.readFromDatabase) {
+      const dbRecordsByField = new Map<string, TranslationRecord>();
+      if (deps.readFromDatabase) {
         try {
-          const dbRows = await deps.readFromDatabase({
+          const dbRecords = await deps.readFromDatabase({
             entityType,
             entityId,
             targetLang,
             authToken,
           });
-          for (const row of dbRows) {
-            if (
-              row.entityType === entityType &&
-              row.entityId === entityId &&
-              (!isPrivate || allowServerMemoryCache)
-            ) {
-              const key = makeCacheKey(
-                cacheScope,
-                row.entityType,
-                row.entityId,
-                row.fieldName,
-                row.targetLang,
-              );
-              setBoundedCache(targetMap, key, row);
-            }
+          for (const rec of dbRecords) {
+            dbRecordsByField.set(rec.fieldName, rec);
           }
         } catch {
-          // Graceful degradation: continue with local cache / Gemini fallback
+          // Non-fatal DB read fallback
         }
       }
 
-      const resolvedByField = new Map<string, TranslationFieldResult>();
-      const pendingGemini: typeof normalizedFields = [];
+      for (const [fieldName, sourceValue] of Object.entries(entity.fields)) {
+        if (sourceValue === undefined || sourceValue === null || sourceValue === '') continue;
+        const sourceHash = computeSourceHash(sourceValue);
+        const cacheKey = buildFieldCacheKey(entityType, entityId, fieldName, targetLang);
 
-      for (const f of normalizedFields) {
-        const key = makeCacheKey(cacheScope, entityType, entityId, f.fieldName, targetLang);
-        const memHit =
-          !isPrivate || allowServerMemoryCache ? targetMap.get(key) : undefined;
-
-        if (memHit && memHit.sourceHash === f.sourceHash && memHit.status === 'ready') {
-          resolvedByField.set(f.fieldName, {
-            fieldName: f.fieldName,
-            sourceLang: memHit.sourceLang,
-            sourceHash: f.sourceHash,
-            translatedValue: memHit.translatedValue,
-            isTransliterated: memHit.isTransliterated,
-            status: 'ready',
-            fromCache: true,
-            usedFallback: false,
-            modelName: memHit.modelName,
-          });
+        // 1. Check DB cache first (matching sourceHash and targetLang)
+        const dbMatch = dbRecordsByField.get(fieldName);
+        if (
+          dbMatch &&
+          dbMatch.targetLang === targetLang &&
+          dbMatch.sourceHash === sourceHash &&
+          dbMatch.translatedValue !== undefined
+        ) {
+          readyTranslations.push(dbMatch);
           continue;
         }
 
-        // Skip live API calls when source already matches target language script,
-        // or when viewing ASCII-only text in English before Stage 3 Romanized detection.
-        const isEmptyText =
-          typeof f.value === 'string' ? f.value.trim().length === 0 : f.value == null;
-        const alreadyInTarget =
-          f.detectedScript === targetLang ||
-          (targetLang === 'en' && f.detectedScript === 'unknown');
-
-        if (isEmptyText || alreadyInTarget) {
-          resolvedByField.set(f.fieldName, {
-            fieldName: f.fieldName,
-            sourceLang: f.detectedScript,
-            sourceHash: f.sourceHash,
-            translatedValue: f.value,
-            isTransliterated: false,
-            status: 'ready',
-            fromCache: false,
-            usedFallback: false,
-          });
-          continue;
+        // 2. Check file cache for public entities (matching sourceHash and targetLang)
+        if (!PRIVATE_CONTENT_ENTITY_TYPES.has(entityType)) {
+          const fileMatch = fileCache[cacheKey];
+          if (
+            fileMatch &&
+            fileMatch.targetLang === targetLang &&
+            fileMatch.sourceHash === sourceHash &&
+            fileMatch.translatedValue !== undefined
+          ) {
+            readyTranslations.push(fileMatch);
+            continue;
+          }
         }
 
-        pendingGemini.push(f);
+        pendingItems.push({
+          entityType,
+          entityId,
+          fieldName,
+          sourceLang,
+          sourceHash,
+          sourceValue,
+        });
       }
+    }
 
-      if (pendingGemini.length === 0) {
-        return {
-          fields: normalizedFields.map((f) => resolvedByField.get(f.fieldName)!),
-          fromCache: resolvedByField.size > 0 && Array.from(resolvedByField.values()).every((v) => v.fromCache),
-          fallbackUsed: false,
-        };
-      }
+    if (pendingItems.length === 0) {
+      res.json({ targetLang, translations: readyTranslations });
+      return;
+    }
 
-      // Enforce quota circuit breaker & per-IP rate limits before calling Gemini
-      const now = Date.now();
-      if (now < quotaCooldownUntil) {
-        for (const f of pendingGemini) {
-          resolvedByField.set(f.fieldName, {
-            fieldName: f.fieldName,
-            sourceLang: f.detectedScript,
-            sourceHash: f.sourceHash,
-            translatedValue: f.value,
-            isTransliterated: false,
-            status: 'failed',
-            fromCache: false,
-            usedFallback: true,
-          });
-        }
-        return {
-          fields: normalizedFields.map((f) => resolvedByField.get(f.fieldName)!),
-          fromCache: false,
-          fallbackUsed: true,
-          code: 'QUOTA_EXHAUSTED',
-        };
-      }
+    const langMeta = LANGUAGE_METADATA[targetLang];
+    const model = deps.getConfiguredModel('GEMINI_TRANSLATE_MODEL', 'gemini-3.1-flash-lite');
+    const newlyGenerated: TranslationRecord[] = [];
+    const errors: string[] = [];
+    let quotaExhausted = false;
 
-      if (!checkAndRecordRateLimit(getClientIpKey(req))) {
-        for (const f of pendingGemini) {
-          resolvedByField.set(f.fieldName, {
-            fieldName: f.fieldName,
-            sourceLang: f.detectedScript,
-            sourceHash: f.sourceHash,
-            translatedValue: f.value,
-            isTransliterated: false,
-            status: 'failed',
-            fromCache: false,
-            usedFallback: true,
-          });
-        }
-        return {
-          fields: normalizedFields.map((f) => resolvedByField.get(f.fieldName)!),
-          fromCache: false,
-          fallbackUsed: true,
-          code: 'RATE_LIMITED',
-        };
-      }
-
-      const primaryModel = deps.getConfiguredModel(
-        'GEMINI_TRANSLATE_MODEL',
-        DEFAULT_TRANSLATE_MODEL,
-      );
-      const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-      const promptText = buildTranslationPrompt({
-        entityType,
-        targetLang,
-        fields: pendingGemini,
-      });
-
-      const callModel = async (model: string): Promise<string> => {
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        try {
-          const timeoutPromise = new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => {
-              controller.abort();
-              const err = new Error(`Translation request timed out after ${timeoutMs}ms`);
-              err.name = 'AbortError';
-              reject(err);
-            }, timeoutMs);
-          });
-
-          const result = await Promise.race([
-            deps.generateWithModel({
-              model,
-              parts: [{ text: promptText }],
-              responseSchema: TRANSLATION_RESPONSE_SCHEMA,
-              signal: controller.signal,
-            }),
-            timeoutPromise,
-          ]);
-          return (result?.text ?? '').trim();
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      };
-
-      let rawResponseText = '';
-      let modelUsed = primaryModel;
-      let failureCode: string | undefined;
+    // Process in modest batches so long Indic scripts (kn/ml/ta/te/bn) never hit output token limits
+    const BATCH_SIZE = 12;
+    for (let i = 0; i < pendingItems.length; i += BATCH_SIZE) {
+      const batch = pendingItems.slice(i, i + BATCH_SIZE);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), deps.timeoutMs);
 
       try {
-        rawResponseText = await callModel(primaryModel);
-      } catch (err) {
-        const classified = classifyGeminiError(err);
-        if (classified.kind === 'quota') {
-          quotaCooldownUntil = Date.now() + quotaCooldownMs;
-          failureCode = 'QUOTA_EXHAUSTED';
-        } else if (classified.kind === 'unavailable') {
-          const fallbackModel = resolveFallbackModel(primaryModel);
-          if (fallbackModel && fallbackModel !== primaryModel) {
-            try {
-              rawResponseText = await callModel(fallbackModel);
-              modelUsed = fallbackModel;
-            } catch (fallbackErr) {
-              const fbClass = classifyGeminiError(fallbackErr);
-              failureCode = fbClass.kind === 'quota' ? 'QUOTA_EXHAUSTED' : 'SERVICE_UNAVAILABLE';
-              if (fbClass.kind === 'quota') {
-                quotaCooldownUntil = Date.now() + quotaCooldownMs;
-              }
-            }
-          } else {
-            failureCode = 'SERVICE_UNAVAILABLE';
-          }
-        } else if (classified.kind === 'timeout') {
-          failureCode = 'TIMEOUT';
-        } else {
-          failureCode = 'TRANSLATION_ERROR';
-        }
-      }
+        const keyedInputs = batch.map((item, idx) => ({
+          key: `${idx}:${item.entityType}:${item.entityId}:${item.fieldName}`,
+          fieldName: item.fieldName,
+          sourceValue: item.sourceValue,
+        }));
 
-      const newlyCachedRecords: CachedTranslationRecord[] = [];
-      let detectedSourceOverall: SourceLanguageCode = 'unknown';
+        const prompt = `You are a professional Indian handicraft marketplace translator.
+Translate ALL entries below from English into ${langMeta.englishName} (${langMeta.nativeName}, ISO code "${targetLang}") in natural, idiomatic ${langMeta.englishName} script (${langMeta.nativeName}).
 
-      if (rawResponseText) {
-        try {
-          const parsed = JSON.parse(rawResponseText) as {
-            detectedSourceLang?: unknown;
-            translations?: Array<{ fieldName?: unknown; translatedJson?: unknown }>;
-          };
+Strict Rules:
+1. EVERY value MUST be translated into ${langMeta.englishName} (${langMeta.nativeName}) — NEVER leave sentences in English and NEVER output Hindi/Devanagari unless targetLang is "hi".
+2. For person/artisan names, workshop names, and Indian city/state names, transliterate them accurately into ${langMeta.englishName} script and set "isTransliterated": true.
+3. For string inputs, set "translatedJson" to the translated string itself (or JSON-encoded string).
+4. For object inputs (such as craft_dna or design_blueprint), preserve the exact JSON object keys and array lengths, translating every string value inside into ${langMeta.englishName}, and serialize the resulting JSON object into "translatedJson".
+5. Keep measurements/numbers/currency symbols readable and accurate; never modify IDs or omit any key.
+6. Return one entry in "items" for EVERY input "key".
 
-          if (
-            typeof parsed.detectedSourceLang === 'string' &&
-            (parsed.detectedSourceLang === 'unknown' ||
-              SUPPORTED_CONTENT_LANGUAGES.has(parsed.detectedSourceLang as SupportedLanguage))
-          ) {
-            detectedSourceOverall = parsed.detectedSourceLang as SourceLanguageCode;
-          }
+Input JSON:
+${JSON.stringify(keyedInputs)}`;
 
-          const byName = new Map<string, string>();
-          if (Array.isArray(parsed.translations)) {
-            for (const item of parsed.translations) {
-              if (
-                item &&
-                typeof item.fieldName === 'string' &&
-                typeof item.translatedJson === 'string'
-              ) {
-                byName.set(item.fieldName.trim(), item.translatedJson);
-              }
-            }
-          }
+        const candidateModels = Array.from(
+          new Set([
+            model,
+            'gemini-3.6-flash',
+            'gemini-3.5-flash',
+            'gemini-3.1-flash-lite',
+          ]),
+        );
 
-          for (const f of pendingGemini) {
-            const rawJsonVal = byName.get(f.fieldName);
-            let candidate: unknown = undefined;
-            if (rawJsonVal !== undefined) {
-              try {
-                candidate = JSON.parse(rawJsonVal);
-              } catch {
-                if (f.mode === 'translate' || f.mode === 'transliterate') {
-                  candidate = rawJsonVal;
-                }
-              }
-            }
-
-            if (validateTranslatedFieldValue(f.value, candidate, f.mode)) {
-              const resolvedSource =
-                f.detectedScript !== 'unknown' ? f.detectedScript : detectedSourceOverall;
-              const rec: CachedTranslationRecord = {
-                entityType,
-                entityId,
-                fieldName: f.fieldName,
-                sourceLang: resolvedSource,
-                sourceHash: f.sourceHash,
-                targetLang,
-                translatedValue: candidate,
-                isTransliterated: f.mode === 'transliterate',
-                status: 'ready',
-                modelName: modelUsed,
-                updatedAt: new Date().toISOString(),
-              };
-
-              if (!isPrivate || allowServerMemoryCache) {
-                const key = makeCacheKey(cacheScope, entityType, entityId, f.fieldName, targetLang);
-                setBoundedCache(targetMap, key, rec);
-              }
-              newlyCachedRecords.push(rec);
-
-              resolvedByField.set(f.fieldName, {
-                fieldName: f.fieldName,
-                sourceLang: resolvedSource,
-                sourceHash: f.sourceHash,
-                translatedValue: candidate,
-                isTransliterated: rec.isTransliterated,
-                status: 'ready',
-                fromCache: false,
-                usedFallback: false,
-                modelName: modelUsed,
-              });
-            } else {
-              resolvedByField.set(f.fieldName, {
-                fieldName: f.fieldName,
-                sourceLang: f.detectedScript,
-                sourceHash: f.sourceHash,
-                translatedValue: f.value,
-                isTransliterated: false,
-                status: 'failed',
-                fromCache: false,
-                usedFallback: true,
-              });
-            }
-          }
-        } catch {
-          failureCode = failureCode || 'INVALID_AI_RESPONSE';
-        }
-      }
-
-      // Ensure every pending field resolves cleanly (graceful fallback on error)
-      for (const f of pendingGemini) {
-        if (!resolvedByField.has(f.fieldName)) {
-          resolvedByField.set(f.fieldName, {
-            fieldName: f.fieldName,
-            sourceLang: f.detectedScript,
-            sourceHash: f.sourceHash,
-            translatedValue: f.value,
-            isTransliterated: false,
-            status: 'failed',
-            fromCache: false,
-            usedFallback: true,
-          });
-        }
-      }
-
-      if (newlyCachedRecords.length > 0) {
-        // Persist public catalog records to optional shared disk cache ONLY (never private records)
-        if (!isPrivate) {
-          savePublicDiskCache(deps.publicCacheFilePath, publicCache);
-        }
-        if (deps.writeToDatabase) {
+        let result: { text?: string } | null = null;
+        let usedModel = model;
+        let lastBatchErr: unknown = null;
+        for (const candidateModel of candidateModels) {
           try {
-            await deps.writeToDatabase(newlyCachedRecords);
-          } catch {
-            // Do not break response if DB persistence is not yet migrated or fails transiently.
+            result = await deps.generateWithModel({
+              model: candidateModel,
+              parts: [{ text: prompt }],
+              responseSchema: TRANSLATION_BATCH_SCHEMA,
+              signal: controller.signal,
+            });
+            usedModel = candidateModel;
+            if (result?.text) break;
+          } catch (err) {
+            lastBatchErr = err;
+            if (isQuotaExhaustedError(err)) {
+              quotaExhausted = true;
+              throw err;
+            }
+            if (!isTransientModelError(err)) {
+              throw err;
+            }
           }
         }
+        if (!result || !result.text) {
+          throw lastBatchErr instanceof Error
+            ? lastBatchErr
+            : new Error('Translation model request failed.');
+        }
+
+        const parsed = JSON.parse(result.text.trim()) as {
+          items?: Array<{ key?: string; translatedJson?: string; isTransliterated?: boolean }>;
+        };
+
+        const byKey = new Map<
+          string,
+          { translatedJson: string; isTransliterated?: boolean }
+        >();
+        const byUnindexedKey = new Map<
+          string,
+          { translatedJson: string; isTransliterated?: boolean } | null
+        >();
+        for (const outItem of parsed.items ?? []) {
+          if (outItem?.key && typeof outItem.translatedJson === 'string') {
+            const entry = {
+              translatedJson: outItem.translatedJson,
+              isTransliterated: Boolean(outItem.isTransliterated),
+            };
+            byKey.set(outItem.key, entry);
+            const strippedKey = outItem.key.replace(/^\d+:/, '');
+            if (byUnindexedKey.has(strippedKey)) {
+              byUnindexedKey.set(strippedKey, null);
+            } else {
+              byUnindexedKey.set(strippedKey, entry);
+            }
+          }
+        }
+
+        const nowIso = new Date().toISOString();
+        let batchIncomplete = false;
+        batch.forEach((pending, idx) => {
+          const compositeKey = `${idx}:${pending.entityType}:${pending.entityId}:${pending.fieldName}`;
+          const unindexedKey = `${pending.entityType}:${pending.entityId}:${pending.fieldName}`;
+          const matched = byKey.get(compositeKey) ?? byUnindexedKey.get(unindexedKey) ?? undefined;
+          if (!matched) {
+            batchIncomplete = true;
+            return;
+          }
+
+          const decoded = decodeTranslatedValue(matched.translatedJson, pending.sourceValue);
+          if (!decoded.ok) {
+            batchIncomplete = true;
+            return;
+          }
+
+          const record: TranslationRecord = {
+            entityType: pending.entityType,
+            entityId: pending.entityId,
+            fieldName: pending.fieldName,
+            sourceLang: pending.sourceLang,
+            sourceHash: pending.sourceHash,
+            targetLang,
+            translatedValue: decoded.value,
+            isTransliterated: Boolean(matched.isTransliterated),
+            status: 'ready',
+            modelName: usedModel,
+            updatedAt: nowIso,
+          };
+          readyTranslations.push(record);
+          newlyGenerated.push(record);
+        });
+
+        if (batchIncomplete) {
+          errors.push('Incomplete or invalid translation batch output.');
+        }
+      } catch (err) {
+        if (isQuotaExhaustedError(err)) {
+          quotaExhausted = true;
+        }
+        const msg = err instanceof Error ? err.message : 'Translation batch failed.';
+        errors.push(msg);
+        if (quotaExhausted) {
+          break;
+        }
+      } finally {
+        clearTimeout(timer);
       }
+    }
 
-      const finalFields = normalizedFields.map((f) => resolvedByField.get(f.fieldName)!);
-      const anyFallback = finalFields.some((f) => f.usedFallback);
-      return {
-        fields: finalFields,
-        fromCache: false,
-        fallbackUsed: anyFallback,
-        ...(failureCode ? { code: failureCode } : {}),
-      };
-    };
+    if (newlyGenerated.length > 0) {
+      const publicRecords = newlyGenerated.filter(
+        (r) => !PRIVATE_CONTENT_ENTITY_TYPES.has(r.entityType),
+      );
+      if (publicRecords.length > 0) {
+        writePublicCache(deps.publicCacheFilePath, publicRecords);
+      }
+      if (deps.writeToDatabase) {
+        try {
+          await deps.writeToDatabase(newlyGenerated);
+        } catch {
+          // Non-fatal DB cache write failure
+        }
+      }
+    }
 
-    const batchPromise = executeBatch().finally(() => {
-      inFlightBatches.delete(inFlightKey);
-    });
-    inFlightBatches.set(inFlightKey, batchPromise);
+    if (quotaExhausted) {
+      res.status(429).json({
+        error: errors[0] || 'Translation API quota exhausted (429).',
+        quotaExhausted: true,
+        targetLang,
+        translations: readyTranslations,
+        ...(readyTranslations.length > 0 ? { partial: true } : {}),
+        errors,
+      });
+      return;
+    }
 
-    const payload = await batchPromise;
+    if (readyTranslations.length === 0 && errors.length > 0) {
+      const firstErr = errors[0];
+      res.status(500).json({
+        error: firstErr,
+        targetLang,
+        translations: [],
+      });
+      return;
+    }
+
     res.json({
-      entityType,
-      entityId,
       targetLang,
-      ...payload,
+      translations: readyTranslations,
+      ...(errors.length > 0 ? { partial: true, errors } : {}),
     });
   };
-}
-
-export interface SupabaseAccessClientLike {
-  auth: {
-    getUser: (jwt?: string) => Promise<{
-      data: { user: { id: string } | null };
-      error: { message: string } | null;
-    }>;
-  };
-  from: (table: string) => any;
-}
-
-/**
- * Verifies authenticated buyer/artisan participant ownership for private entity
- * translations before allowing Gemini translation or DB reads/writes.
- */
-export async function verifySupabasePrivateAccess(params: {
-  client: SupabaseAccessClientLike | null;
-  entityType: ContentEntityType;
-  entityId: string;
-  authToken?: string;
-}): Promise<PrivateAccessVerificationResult> {
-  const { client, entityType, entityId, authToken } = params;
-  if (!authToken) {
-    return {
-      allowed: false,
-      reason: 'Authentication required to translate private records.',
-    };
-  }
-  if (!client) {
-    return { allowed: false, reason: 'Supabase client unavailable.' };
-  }
-
-  const { data: authData, error: authErr } = await client.auth.getUser(authToken);
-  const userId = authData?.user?.id;
-  if (authErr || !userId) {
-    return { allowed: false, reason: 'Invalid or expired session token.' };
-  }
-
-  if (entityType === 'order') {
-    const { data: orderRow, error: orderErr } = await client
-      .from('orders')
-      .select('id, buyer_user_id')
-      .eq('id', entityId)
-      .maybeSingle();
-
-    if (orderErr || !orderRow) {
-      return { allowed: false, reason: 'You do not have access to this order.' };
-    }
-    if (orderRow.buyer_user_id === userId) {
-      return { allowed: true, userScopeKey: `uid:${userId}` };
-    }
-    const { data: itemRows } = await client
-      .from('order_items')
-      .select('artisan_id')
-      .eq('order_id', entityId);
-
-    const artisanIds = Array.isArray(itemRows)
-      ? itemRows.map((i: any) => i.artisan_id).filter(Boolean)
-      : [];
-    if (artisanIds.length > 0) {
-      const { data: ownedArtisan } = await client
-        .from('artisans')
-        .select('id')
-        .in('id', artisanIds)
-        .eq('owner_user_id', userId)
-        .limit(1);
-      if (Array.isArray(ownedArtisan) && ownedArtisan.length > 0) {
-        return { allowed: true, userScopeKey: `uid:${userId}` };
-      }
-    }
-    return { allowed: false, reason: 'You do not have access to this order.' };
-  }
-
-  if (entityType === 'order_item') {
-    if (!/^\d+$/.test(entityId)) {
-      return { allowed: false, reason: 'Invalid order item identifier.' };
-    }
-    const numericId = Number(entityId);
-    const { data: itemRow, error: itemErr } = await client
-      .from('order_items')
-      .select('id, order_id, artisan_id')
-      .eq('id', numericId)
-      .maybeSingle();
-
-    if (itemErr || !itemRow) {
-      return { allowed: false, reason: 'You do not have access to this order item.' };
-    }
-    if (itemRow.order_id) {
-      const { data: orderRow } = await client
-        .from('orders')
-        .select('buyer_user_id')
-        .eq('id', itemRow.order_id)
-        .maybeSingle();
-      if (orderRow?.buyer_user_id === userId) {
-        return { allowed: true, userScopeKey: `uid:${userId}` };
-      }
-    }
-    if (itemRow.artisan_id) {
-      const { data: artisanRow } = await client
-        .from('artisans')
-        .select('owner_user_id')
-        .eq('id', itemRow.artisan_id)
-        .maybeSingle();
-      if (artisanRow?.owner_user_id === userId) {
-        return { allowed: true, userScopeKey: `uid:${userId}` };
-      }
-    }
-    return { allowed: false, reason: 'You do not have access to this order item.' };
-  }
-
-  if (entityType === 'custom_request') {
-    const { data: reqRow, error: reqErr } = await client
-      .from('custom_order_requests')
-      .select('id, buyer_user_id, artisan_id')
-      .eq('id', entityId)
-      .maybeSingle();
-
-    if (reqErr || !reqRow) {
-      return { allowed: false, reason: 'You do not have access to this custom request.' };
-    }
-    if (reqRow.buyer_user_id === userId) {
-      return { allowed: true, userScopeKey: `uid:${userId}` };
-    }
-    if (reqRow.artisan_id) {
-      const { data: artisanRow } = await client
-        .from('artisans')
-        .select('owner_user_id')
-        .eq('id', reqRow.artisan_id)
-        .maybeSingle();
-      if (artisanRow?.owner_user_id === userId) {
-        return { allowed: true, userScopeKey: `uid:${userId}` };
-      }
-    }
-    return { allowed: false, reason: 'You do not have access to this custom request.' };
-  }
-
-  if (entityType === 'saved_design') {
-    const { data: designRow, error: designErr } = await client
-      .from('saved_custom_designs')
-      .select('id, user_id')
-      .eq('id', entityId)
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    if (designErr || !designRow) {
-      return { allowed: false, reason: 'You do not have access to this saved design.' };
-    }
-    return { allowed: true, userScopeKey: `uid:${userId}` };
-  }
-
-  return { allowed: false, reason: 'Unsupported private entity type.' };
 }

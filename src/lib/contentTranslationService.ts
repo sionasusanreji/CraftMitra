@@ -1,5 +1,3 @@
-import { isSupabaseConfigured, supabase } from './supabase';
-import seedBundleRaw from '../i18n/seedCatalogTranslations.json';
 import type {
   Artisan,
   CraftDNA,
@@ -8,203 +6,279 @@ import type {
   SupportedLanguage,
 } from '../types/craftmitra';
 import {
-  computeContentSourceHash,
-  detectNativeScriptLanguage,
-  extractTranslatableCraftDna,
-  validateTranslatedFieldValue,
-  type TranslationFieldInput,
-  type TranslationFieldMode,
+  buildEntityLangKey,
+  buildFieldCacheKey,
+  computeSourceHash,
+  isTargetTranslationLanguage,
+  type TargetTranslationLanguage,
+  type TranslateContentResponse,
+  type TranslateEntityInput,
+  type TranslationRecord,
 } from '../utils/translationUtils';
+import { SEED_ARTISANS, SEED_PRODUCTS } from '../data/seedData';
+import seedCatalogTranslationsRaw from '../i18n/seedCatalogTranslations.json';
+import { supabase } from './supabase';
 
-type SeedBundleShape = {
-  byHash: Record<string, Record<string, unknown>>;
-};
+interface CachedFieldEntry {
+  sourceHash: string;
+  translatedValue: unknown;
+}
 
-const SEED_BUNDLE = seedBundleRaw as SeedBundleShape;
-const PUBLIC_CACHE_STORAGE_KEY = 'craftmitra_public_translations_v1';
-const TRANSLATE_API_COOLDOWN_MS = 60_000;
+interface SeedProductLangEntry {
+  title?: string;
+  subtitle?: string;
+  description?: string;
+  craftDna?: Partial<
+    Pick<
+      CraftDNA,
+      'materials' | 'techniques' | 'origin' | 'sustainabilityNote' | 'massProducedContrast'
+    >
+  >;
+}
 
-// Runtime cache keyed by `${sourceHash}::${targetLang}` for public catalog/AI display values
-const runtimeByHash = new Map<string, unknown>();
-const inFlightEntityLang = new Set<string>();
-let apiCooldownUntil = 0;
-let storageHydrated = false;
+interface SeedArtisanLangEntry {
+  name?: string;
+  workshopName?: string;
+  craftTradition?: string;
+  city?: string;
+  state?: string;
+  bio?: string;
+  visitingHours?: string;
+}
 
-function hydrateRuntimeCacheFromStorage(): void {
-  if (storageHydrated || typeof window === 'undefined') return;
-  storageHydrated = true;
+interface SeedCatalogTranslationsShape {
+  products?: Record<string, Record<string, SeedProductLangEntry>>;
+  artisans?: Record<string, Record<string, SeedArtisanLangEntry>>;
+}
+
+interface TranslateBatchOutcome {
+  translations: TranslationRecord[];
+  partial: boolean;
+  quotaExhausted: boolean;
+  networkError: boolean;
+  errors: string[];
+}
+
+const seedCatalogTranslations = seedCatalogTranslationsRaw as SeedCatalogTranslationsShape;
+
+const SEED_PRODUCT_BY_ID = new Map<string, Product>(SEED_PRODUCTS.map((p) => [p.id, p]));
+const SEED_ARTISAN_BY_ID = new Map<string, Artisan>(SEED_ARTISANS.map((a) => [a.id, a]));
+
+const LOCAL_CACHE_STORAGE_KEY = 'craftmitra_translation_overlay_v1';
+const RETRY_COOLDOWN_MS = 12_000;
+const QUOTA_COOLDOWN_MS = 60_000;
+const ENTITIES_PER_BATCH = 3;
+const MAX_PERSISTED_CACHE_ENTRIES = 2400;
+
+const memoryCache = new Map<string, CachedFieldEntry>();
+const inFlightEntityLang = new Map<string, Promise<void>>();
+const failedCooldowns = new Map<string, number>();
+let quotaCooldownUntil = 0;
+let hydratedLocalStorage = false;
+
+export function resetTranslationServiceStateForTesting(options?: {
+  clearLocalStorage?: boolean;
+}): void {
+  memoryCache.clear();
+  inFlightEntityLang.clear();
+  failedCooldowns.clear();
+  quotaCooldownUntil = 0;
+  hydratedLocalStorage = false;
+  if (options?.clearLocalStorage && typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(LOCAL_CACHE_STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup error
+    }
+  }
+}
+
+export function getTranslationQuotaCooldownUntilForTesting(): number {
+  return quotaCooldownUntil;
+}
+
+function hydrateLocalCacheOnce(): void {
+  if (hydratedLocalStorage) return;
+  hydratedLocalStorage = true;
   try {
-    const raw = window.localStorage.getItem(PUBLIC_CACHE_STORAGE_KEY);
+    if (typeof window === 'undefined') return;
+    const raw = window.localStorage.getItem(LOCAL_CACHE_STORAGE_KEY);
     if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (parsed && typeof parsed === 'object') {
-      for (const [key, val] of Object.entries(parsed)) {
-        runtimeByHash.set(key, val);
+    const parsed = JSON.parse(raw) as Record<string, CachedFieldEntry>;
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (entry && typeof entry.sourceHash === 'string' && entry.translatedValue !== undefined) {
+        memoryCache.set(key, entry);
       }
     }
   } catch {
-    // Ignore corrupt localStorage entries
+    // Ignore malformed local cache
   }
 }
 
-function persistRuntimeCacheToStorage(): void {
-  if (typeof window === 'undefined') return;
+function persistLocalCache(): void {
   try {
-    // Keep localStorage compact (max 400 recent runtime translations; seed entries stay in memory JSON)
-    const entries = Array.from(runtimeByHash.entries()).slice(-400);
-    const obj: Record<string, unknown> = {};
-    for (const [k, v] of entries) {
-      obj[k] = v;
+    if (typeof window === 'undefined') return;
+    const entries = Array.from(memoryCache.entries());
+    const bounded =
+      entries.length > MAX_PERSISTED_CACHE_ENTRIES
+        ? entries.slice(entries.length - MAX_PERSISTED_CACHE_ENTRIES)
+        : entries;
+
+    const toObject = (slice: Array<[string, CachedFieldEntry]>): Record<string, CachedFieldEntry> => {
+      const obj: Record<string, CachedFieldEntry> = {};
+      for (const [key, entry] of slice) {
+        obj[key] = entry;
+      }
+      return obj;
+    };
+
+    try {
+      window.localStorage.setItem(LOCAL_CACHE_STORAGE_KEY, JSON.stringify(toObject(bounded)));
+    } catch {
+      // Retry once with half as many most-recent entries if storage quota is tight
+      if (bounded.length > 1) {
+        const half = bounded.slice(Math.floor(bounded.length / 2));
+        window.localStorage.setItem(LOCAL_CACHE_STORAGE_KEY, JSON.stringify(toObject(half)));
+      }
     }
-    window.localStorage.setItem(PUBLIC_CACHE_STORAGE_KEY, JSON.stringify(obj));
   } catch {
-    // Ignore storage quota issues gracefully
+    // Ignore storage quota issues
   }
 }
 
-function makeHashLangKey(sourceHash: string, targetLang: SupportedLanguage): string {
-  return `${sourceHash}::${targetLang}`;
-}
-
-export function lookupCachedFieldTranslation<T>(
-  sourceHash: string,
-  targetLang: SupportedLanguage,
-  originalValue: T,
-  mode: TranslationFieldMode,
+function getCachedValue<T>(
+  entityType: string,
+  entityId: string,
+  fieldName: string,
+  targetLang: TargetTranslationLanguage,
+  sourceValue: unknown,
 ): T | null {
-  if (!sourceHash) return null;
-  hydrateRuntimeCacheFromStorage();
-
-  const runtimeHit = runtimeByHash.get(makeHashLangKey(sourceHash, targetLang));
-  if (runtimeHit !== undefined && validateTranslatedFieldValue(originalValue, runtimeHit, mode)) {
-    return runtimeHit as T;
+  hydrateLocalCacheOnce();
+  const key = buildFieldCacheKey(entityType, entityId, fieldName, targetLang);
+  const entry = memoryCache.get(key);
+  if (!entry) return null;
+  if (entry.sourceHash !== computeSourceHash(sourceValue)) {
+    memoryCache.delete(key);
+    return null;
   }
-
-  if (targetLang !== 'en') {
-    const seedHit = SEED_BUNDLE.byHash?.[sourceHash]?.[targetLang];
-    if (seedHit !== undefined && validateTranslatedFieldValue(originalValue, seedHit, mode)) {
-      return seedHit as T;
-    }
-  }
-
-  return null;
+  // Refresh LRU order so active translations remain in persisted cache
+  memoryCache.delete(key);
+  memoryCache.set(key, entry);
+  return entry.translatedValue as T;
 }
 
-function storeCachedFieldTranslation(
-  sourceHash: string,
-  targetLang: SupportedLanguage,
-  value: unknown,
-): void {
-  hydrateRuntimeCacheFromStorage();
-  runtimeByHash.set(makeHashLangKey(sourceHash, targetLang), value);
-  persistRuntimeCacheToStorage();
+function setCachedRecord(record: TranslationRecord): void {
+  hydrateLocalCacheOnce();
+  const key = buildFieldCacheKey(
+    record.entityType,
+    record.entityId,
+    record.fieldName,
+    record.targetLang,
+  );
+  memoryCache.delete(key);
+  memoryCache.set(key, {
+    sourceHash: record.sourceHash,
+    translatedValue: record.translatedValue,
+  });
 }
 
-function shouldSkipTranslationForField(
-  originalValue: unknown,
-  targetLang: SupportedLanguage,
+function buildProductCraftDnaTranslatable(product: Product) {
+  return {
+    materials: product.craftDna.materials,
+    techniques: product.craftDna.techniques,
+    origin: product.craftDna.origin,
+    sustainabilityNote: product.craftDna.sustainabilityNote,
+    massProducedContrast: product.craftDna.massProducedContrast,
+  };
+}
+
+function isSeedProductFieldValid(
+  product: Product,
+  field: 'title' | 'subtitle' | 'description' | 'craftDna',
 ): boolean {
-  const detected = detectNativeScriptLanguage(originalValue);
-  if (detected === targetLang) return true;
-  if (targetLang === 'en' && detected === 'unknown') return true;
-  if (typeof originalValue === 'string' && !originalValue.trim()) return true;
-  return false;
+  const base = SEED_PRODUCT_BY_ID.get(product.id);
+  if (!base) return false;
+  if (field === 'craftDna') {
+    return (
+      computeSourceHash(buildProductCraftDnaTranslatable(product)) ===
+      computeSourceHash(buildProductCraftDnaTranslatable(base))
+    );
+  }
+  return computeSourceHash(product[field]) === computeSourceHash(base[field]);
 }
 
-function resolveTextField(
-  value: string,
-  targetLang: SupportedLanguage,
-  mode: 'translate' | 'transliterate',
-): string {
-  if (!value || !value.trim() || shouldSkipTranslationForField(value, targetLang)) {
-    return value;
-  }
-  const hash = computeContentSourceHash(value);
-  return lookupCachedFieldTranslation(hash, targetLang, value, mode) ?? value;
+function isSeedArtisanFieldValid(
+  artisan: Artisan,
+  field:
+    | 'name'
+    | 'workshopName'
+    | 'craftTradition'
+    | 'city'
+    | 'state'
+    | 'bio'
+    | 'visitingHours',
+): boolean {
+  const base = SEED_ARTISAN_BY_ID.get(artisan.id);
+  if (!base) return false;
+  return computeSourceHash(artisan[field]) === computeSourceHash(base[field]);
 }
 
-/**
- * Returns a display-only localized copy of an Artisan without mutating the
- * canonical source record. Personal & brand names use transliteration only.
- */
-export function getLocalizedArtisan(artisan: Artisan, targetLang: SupportedLanguage): Artisan {
-  const name = resolveTextField(artisan.name, targetLang, 'transliterate');
-  const workshopName = resolveTextField(artisan.workshopName, targetLang, 'transliterate');
-  const city = resolveTextField(artisan.city, targetLang, 'transliterate');
-  const state = resolveTextField(artisan.state, targetLang, 'transliterate');
-  const craftTradition = resolveTextField(artisan.craftTradition, targetLang, 'translate');
-  const visitingHours = resolveTextField(artisan.visitingHours, targetLang, 'translate');
-  const bio = resolveTextField(artisan.bio, targetLang, 'translate');
-
-  if (
-    name === artisan.name &&
-    workshopName === artisan.workshopName &&
-    city === artisan.city &&
-    state === artisan.state &&
-    craftTradition === artisan.craftTradition &&
-    visitingHours === artisan.visitingHours &&
-    bio === artisan.bio
-  ) {
-    return artisan;
-  }
-
+function getValidSeedProductEntry(
+  product: Product,
+  lang: TargetTranslationLanguage,
+): SeedProductLangEntry | undefined {
+  const entry = seedCatalogTranslations.products?.[product.id]?.[lang];
+  if (!entry) return undefined;
   return {
-    ...artisan,
-    name,
-    workshopName,
-    city,
-    state,
-    craftTradition,
-    visitingHours,
-    bio,
+    title: entry.title && isSeedProductFieldValid(product, 'title') ? entry.title : undefined,
+    subtitle:
+      entry.subtitle && isSeedProductFieldValid(product, 'subtitle') ? entry.subtitle : undefined,
+    description:
+      entry.description && isSeedProductFieldValid(product, 'description')
+        ? entry.description
+        : undefined,
+    craftDna:
+      entry.craftDna && isSeedProductFieldValid(product, 'craftDna') ? entry.craftDna : undefined,
   };
 }
 
-/**
- * Returns a display-only localized copy of a Product without mutating the
- * canonical record. Numeric CraftDNA values and 3D specs remain intact.
- */
-export function getLocalizedProduct(product: Product, targetLang: SupportedLanguage): Product {
-  const title = resolveTextField(product.title, targetLang, 'translate');
-  const subtitle = resolveTextField(product.subtitle, targetLang, 'translate');
-  const description = resolveTextField(product.description, targetLang, 'translate');
-
-  let craftDna: CraftDNA = product.craftDna;
-  const dnaProjection = extractTranslatableCraftDna(product.craftDna);
-  if (!shouldSkipTranslationForField(dnaProjection, targetLang)) {
-    const dnaHash = computeContentSourceHash(dnaProjection);
-    const cachedDna = lookupCachedFieldTranslation(dnaHash, targetLang, dnaProjection, 'craft_dna');
-    if (cachedDna) {
-      craftDna = {
-        ...product.craftDna,
-        materials: cachedDna.materials,
-        techniques: cachedDna.techniques,
-        origin: cachedDna.origin,
-        sustainabilityNote: cachedDna.sustainabilityNote,
-        massProducedContrast: cachedDna.massProducedContrast,
-      };
-    }
-  }
-
-  if (
-    title === product.title &&
-    subtitle === product.subtitle &&
-    description === product.description &&
-    craftDna === product.craftDna
-  ) {
-    return product;
-  }
-
+function getValidSeedArtisanEntry(
+  artisan: Artisan,
+  lang: TargetTranslationLanguage,
+): SeedArtisanLangEntry | undefined {
+  const entry = seedCatalogTranslations.artisans?.[artisan.id]?.[lang];
+  if (!entry) return undefined;
   return {
-    ...product,
-    title,
-    subtitle,
-    description,
-    craftDna,
+    name: entry.name && isSeedArtisanFieldValid(artisan, 'name') ? entry.name : undefined,
+    workshopName:
+      entry.workshopName && isSeedArtisanFieldValid(artisan, 'workshopName')
+        ? entry.workshopName
+        : undefined,
+    craftTradition:
+      entry.craftTradition && isSeedArtisanFieldValid(artisan, 'craftTradition')
+        ? entry.craftTradition
+        : undefined,
+    city: entry.city && isSeedArtisanFieldValid(artisan, 'city') ? entry.city : undefined,
+    state: entry.state && isSeedArtisanFieldValid(artisan, 'state') ? entry.state : undefined,
+    bio: entry.bio && isSeedArtisanFieldValid(artisan, 'bio') ? entry.bio : undefined,
+    visitingHours:
+      entry.visitingHours && isSeedArtisanFieldValid(artisan, 'visitingHours')
+        ? entry.visitingHours
+        : undefined,
   };
 }
 
-function extractTranslatableBlueprint(blueprint: DesignBlueprint) {
+function buildBlueprintEntityId(blueprint: DesignBlueprint): string {
+  return `ai-blueprint-${computeSourceHash({
+    title: blueprint.title,
+    description: blueprint.description,
+    artisanInstructions: blueprint.artisanInstructions,
+    originalPrompt: blueprint.originalPrompt,
+  })}`;
+}
+
+function buildBlueprintTranslatable(blueprint: DesignBlueprint) {
   return {
     title: blueprint.title,
     description: blueprint.description,
@@ -213,416 +287,630 @@ function extractTranslatableBlueprint(blueprint: DesignBlueprint) {
     finishAndTexture: blueprint.finishAndTexture,
     primaryColorName: blueprint.primaryColorName,
     secondaryColorName: blueprint.secondaryColorName,
-    patternsAndDetails: blueprint.patternsAndDetails || [],
-    traditionalInfluences: blueprint.traditionalInfluences || [],
+    patternsAndDetails: blueprint.patternsAndDetails,
+    traditionalInfluences: blueprint.traditionalInfluences,
     artisanInstructions: blueprint.artisanInstructions,
     previewReason: blueprint.previewReason,
-    ...(blueprint.conceptSlots
-      ? {
-          conceptSlots: blueprint.conceptSlots.map((s) => ({
-            slot: s.slot,
-            label: s.label,
-            hex: s.hex,
-          })),
-        }
-      : {}),
   };
 }
 
-/**
- * Returns a display-only localized copy of an AI DesignBlueprint while keeping
- * hex colors, dimensions, category enums, previewMode, and SVG markup canonical.
- */
-export function getLocalizedBlueprint(
-  blueprint: DesignBlueprint,
-  targetLang: SupportedLanguage,
-): DesignBlueprint {
-  const projection = extractTranslatableBlueprint(blueprint);
-  if (shouldSkipTranslationForField(projection, targetLang)) {
-    return blueprint;
+async function postTranslateBatch(
+  targetLang: TargetTranslationLanguage,
+  entities: TranslateEntityInput[],
+  authToken?: string,
+): Promise<TranslateBatchOutcome> {
+  if (entities.length === 0) {
+    return {
+      translations: [],
+      partial: false,
+      quotaExhausted: false,
+      networkError: false,
+      errors: [],
+    };
   }
-  const hash = computeContentSourceHash(projection);
-  const cached = lookupCachedFieldTranslation(
-    hash,
-    targetLang,
-    projection,
-    'design_blueprint',
-  );
-  if (!cached) return blueprint;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch('/api/ai/translate', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ targetLang, entities }),
+    });
+  } catch (err) {
+    return {
+      translations: [],
+      partial: true,
+      quotaExhausted: false,
+      networkError: true,
+      errors: [err instanceof Error ? err.message : 'Network translation error'],
+    };
+  }
+
+  let data: (Partial<TranslateContentResponse> & { error?: string }) | null = null;
+  try {
+    data = (await res.json()) as Partial<TranslateContentResponse> & { error?: string };
+  } catch {
+    data = null;
+  }
+
+  const translations = Array.isArray(data?.translations) ? data.translations : [];
+  const errors = Array.isArray(data?.errors)
+    ? data.errors
+    : typeof data?.error === 'string' && data.error
+      ? [data.error]
+      : !res.ok
+        ? [`Translation HTTP ${res.status}`]
+        : [];
+  const quotaExhausted =
+    res.status === 429 ||
+    Boolean(data?.quotaExhausted) ||
+    errors.some((e) => {
+      const lower = e.toLowerCase();
+      return (
+        lower.includes('429') ||
+        lower.includes('resource_exhausted') ||
+        lower.includes('quota')
+      );
+    });
 
   return {
-    ...blueprint,
-    title: cached.title || blueprint.title,
-    description: cached.description || blueprint.description,
-    handicraftType: cached.handicraftType || blueprint.handicraftType,
-    suggestedMaterial: cached.suggestedMaterial || blueprint.suggestedMaterial,
-    finishAndTexture: cached.finishAndTexture || blueprint.finishAndTexture,
-    primaryColorName: cached.primaryColorName || blueprint.primaryColorName,
-    secondaryColorName: cached.secondaryColorName || blueprint.secondaryColorName,
-    patternsAndDetails:
-      Array.isArray(cached.patternsAndDetails) &&
-      cached.patternsAndDetails.length === blueprint.patternsAndDetails.length
-        ? cached.patternsAndDetails
-        : blueprint.patternsAndDetails,
-    traditionalInfluences:
-      Array.isArray(cached.traditionalInfluences) &&
-      cached.traditionalInfluences.length === blueprint.traditionalInfluences.length
-        ? cached.traditionalInfluences
-        : blueprint.traditionalInfluences,
-    artisanInstructions: cached.artisanInstructions || blueprint.artisanInstructions,
-    previewReason: cached.previewReason || blueprint.previewReason,
-    ...(blueprint.conceptSlots
-      ? {
-          conceptSlots: blueprint.conceptSlots.map((origSlot, idx) => ({
-            ...origSlot,
-            label: cached.conceptSlots?.[idx]?.label || origSlot.label,
-          })),
-        }
-      : {}),
+    translations,
+    partial: Boolean(data?.partial || !res.ok),
+    quotaExhausted,
+    networkError: false,
+    errors,
   };
 }
 
-function buildPendingArtisanFields(artisan: Artisan, targetLang: SupportedLanguage): TranslationFieldInput[] {
-  const candidates: Array<{ fieldName: string; value: string; mode: 'translate' | 'transliterate' }> = [
-    { fieldName: 'name', value: artisan.name, mode: 'transliterate' },
-    { fieldName: 'workshopName', value: artisan.workshopName, mode: 'transliterate' },
-    { fieldName: 'city', value: artisan.city, mode: 'transliterate' },
-    { fieldName: 'state', value: artisan.state, mode: 'transliterate' },
-    { fieldName: 'craftTradition', value: artisan.craftTradition, mode: 'translate' },
-    { fieldName: 'visitingHours', value: artisan.visitingHours, mode: 'translate' },
-    { fieldName: 'bio', value: artisan.bio, mode: 'translate' },
-  ];
-
-  return candidates.filter((c) => {
-    if (shouldSkipTranslationForField(c.value, targetLang)) return false;
-    const hash = computeContentSourceHash(c.value);
-    return lookupCachedFieldTranslation(hash, targetLang, c.value, c.mode) === null;
-  });
-}
-
-function buildPendingProductFields(product: Product, targetLang: SupportedLanguage): TranslationFieldInput[] {
-  const candidates: TranslationFieldInput[] = [];
-  for (const fieldName of ['title', 'subtitle', 'description'] as const) {
-    const val = product[fieldName];
-    if (shouldSkipTranslationForField(val, targetLang)) continue;
-    const hash = computeContentSourceHash(val);
-    if (lookupCachedFieldTranslation(hash, targetLang, val, 'translate') === null) {
-      candidates.push({ fieldName, value: val, mode: 'translate' });
-    }
-  }
-  const dnaProj = extractTranslatableCraftDna(product.craftDna);
-  if (!shouldSkipTranslationForField(dnaProj, targetLang)) {
-    const dnaHash = computeContentSourceHash(dnaProj);
-    if (lookupCachedFieldTranslation(dnaHash, targetLang, dnaProj, 'craft_dna') === null) {
-      candidates.push({ fieldName: 'craft_dna', value: dnaProj, mode: 'craft_dna' });
-    }
-  }
-  return candidates;
-}
-
-async function warmCacheFromSupabase(
-  entityType: 'artisan' | 'product',
-  entityIds: string[],
-  targetLang: SupportedLanguage,
-  fieldHashesByEntityId: Map<string, Map<string, { value: unknown; mode: TranslationFieldMode; hash: string }>>,
-): Promise<boolean> {
-  if (!supabase || !isSupabaseConfigured || entityIds.length === 0) return false;
+async function getSupabaseAccessToken(): Promise<string | undefined> {
   try {
-    const { data, error } = await supabase
-      .from('content_translations')
-      .select('entity_id, field_name, source_hash, translated_text, status')
-      .eq('entity_type', entityType)
-      .eq('target_lang', targetLang)
-      .eq('status', 'ready')
-      .in('entity_id', entityIds);
-
-    if (error || !data || data.length === 0) return false;
-    let updated = false;
-
-    for (const row of data as Array<Record<string, any>>) {
-      const entityMap = fieldHashesByEntityId.get(row.entity_id);
-      const spec = entityMap?.get(row.field_name);
-      if (!spec || spec.hash !== row.source_hash) continue;
-
-      let parsedVal: unknown = row.translated_text;
-      if (row.field_name === 'craft_dna') {
-        try {
-          parsedVal = JSON.parse(row.translated_text);
-        } catch {
-          continue;
-        }
-      }
-      if (validateTranslatedFieldValue(spec.value, parsedVal, spec.mode)) {
-        storeCachedFieldTranslation(spec.hash, targetLang, parsedVal);
-        updated = true;
-      }
-    }
-    return updated;
+    if (!supabase) return undefined;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token || undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-async function requestEntityTranslationFromServer(params: {
-  entityType: 'artisan' | 'product';
-  entityId: string;
-  targetLang: SupportedLanguage;
-  fields: TranslationFieldInput[];
-}): Promise<boolean> {
-  if (Date.now() < apiCooldownUntil || params.fields.length === 0) return false;
-  const inflightKey = `${params.entityType}::${params.entityId}::${params.targetLang}`;
-  if (inFlightEntityLang.has(inflightKey)) return false;
-
-  inFlightEntityLang.add(inflightKey);
-  try {
-    const res = await fetch('/api/ai/translate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        entityType: params.entityType,
-        entityId: params.entityId,
-        targetLang: params.targetLang,
-        fields: params.fields,
-      }),
-    });
-    if (!res.ok) {
-      if (res.status === 429) {
-        apiCooldownUntil = Date.now() + TRANSLATE_API_COOLDOWN_MS;
-      }
-      return false;
-    }
-    const data = (await res.json()) as {
-      code?: string;
-      fields?: Array<{
-        fieldName: string;
-        sourceHash: string;
-        translatedValue: unknown;
-        status: string;
-        usedFallback: boolean;
-      }>;
-    };
-
-    if (data.code === 'QUOTA_EXHAUSTED' || data.code === 'RATE_LIMITED') {
-      apiCooldownUntil = Date.now() + TRANSLATE_API_COOLDOWN_MS;
-    }
-
-    let anyUpdated = false;
-    const origByField = new Map(params.fields.map((f) => [f.fieldName, f]));
-    for (const fieldRes of data.fields || []) {
-      const origField = origByField.get(fieldRes.fieldName);
-      if (
-        origField &&
-        fieldRes.status === 'ready' &&
-        !fieldRes.usedFallback &&
-        validateTranslatedFieldValue(
-          origField.value,
-          fieldRes.translatedValue,
-          origField.mode || 'translate',
-        )
-      ) {
-        storeCachedFieldTranslation(
-          fieldRes.sourceHash || computeContentSourceHash(origField.value),
-          params.targetLang,
-          fieldRes.translatedValue,
-        );
-        anyUpdated = true;
-      }
-    }
-    return anyUpdated;
-  } catch {
-    return false;
-  } finally {
-    inFlightEntityLang.delete(inflightKey);
-  }
-}
-
-/**
- * Lazily ensures public catalog translations are populated for non-seeded
- * artisans/products (seeded items resolve synchronously from seedCatalogTranslations.json).
- */
-export async function ensureCatalogTranslations(params: {
+export async function ensureCatalogTranslations({
+  lang,
+  artisans,
+  products,
+  onUpdated,
+}: {
   lang: SupportedLanguage;
   artisans: Artisan[];
   products: Product[];
   onUpdated: () => void;
 }): Promise<void> {
-  const { lang, artisans, products, onUpdated } = params;
+  if (!isTargetTranslationLanguage(lang)) return;
+  hydrateLocalCacheOnce();
 
-  const missingArtisans: Array<{ artisan: Artisan; fields: TranslationFieldInput[] }> = [];
-  const artisanHashes = new Map<string, Map<string, { value: unknown; mode: TranslationFieldMode; hash: string }>>();
-  for (const a of artisans) {
-    const fields = buildPendingArtisanFields(a, lang);
-    if (fields.length > 0) {
-      missingArtisans.push({ artisan: a, fields });
-      const fm = new Map<string, { value: unknown; mode: TranslationFieldMode; hash: string }>();
-      for (const f of fields) {
-        fm.set(f.fieldName, {
-          value: f.value,
-          mode: f.mode || 'translate',
-          hash: computeContentSourceHash(f.value),
-        });
-      }
-      artisanHashes.set(a.id, fm);
+  const now = Date.now();
+  if (now < quotaCooldownUntil) {
+    return;
+  }
+
+  const pendingEntities: TranslateEntityInput[] = [];
+  const awaitedFlights: Promise<void>[] = [];
+
+  for (const product of products) {
+    const entityKey = buildEntityLangKey('product', product.id, lang);
+    const existingFlight = inFlightEntityLang.get(entityKey);
+    if (existingFlight) {
+      awaitedFlights.push(existingFlight);
+      continue;
+    }
+
+    const lastFailedAt = failedCooldowns.get(entityKey);
+    if (lastFailedAt && now - lastFailedAt < RETRY_COOLDOWN_MS) {
+      continue;
+    }
+
+    const seedEntry = getValidSeedProductEntry(product, lang);
+    const missingFields: Record<string, unknown> = {};
+
+    const dnaPayload = buildProductCraftDnaTranslatable(product);
+    if (
+      !seedEntry?.title &&
+      getCachedValue<string>('product', product.id, 'title', lang, product.title) === null
+    ) {
+      missingFields.title = product.title;
+    }
+    if (
+      !seedEntry?.subtitle &&
+      getCachedValue<string>('product', product.id, 'subtitle', lang, product.subtitle) === null
+    ) {
+      missingFields.subtitle = product.subtitle;
+    }
+    if (
+      !seedEntry?.description &&
+      getCachedValue<string>('product', product.id, 'description', lang, product.description) ===
+        null
+    ) {
+      missingFields.description = product.description;
+    }
+    if (
+      !seedEntry?.craftDna &&
+      getCachedValue('product', product.id, 'craft_dna', lang, dnaPayload) === null
+    ) {
+      missingFields.craft_dna = dnaPayload;
+    }
+
+    if (Object.keys(missingFields).length > 0) {
+      pendingEntities.push({
+        entityType: 'product',
+        entityId: product.id,
+        sourceLang: 'en',
+        fields: missingFields,
+      });
     }
   }
 
-  const missingProducts: Array<{ product: Product; fields: TranslationFieldInput[] }> = [];
-  const productHashes = new Map<string, Map<string, { value: unknown; mode: TranslationFieldMode; hash: string }>>();
-  for (const p of products) {
-    const fields = buildPendingProductFields(p, lang);
-    if (fields.length > 0) {
-      missingProducts.push({ product: p, fields });
-      const fm = new Map<string, { value: unknown; mode: TranslationFieldMode; hash: string }>();
-      for (const f of fields) {
-        fm.set(f.fieldName, {
-          value: f.value,
-          mode: f.mode || 'translate',
-          hash: computeContentSourceHash(f.value),
-        });
-      }
-      productHashes.set(p.id, fm);
+  for (const artisan of artisans) {
+    const entityKey = buildEntityLangKey('artisan', artisan.id, lang);
+    const existingFlight = inFlightEntityLang.get(entityKey);
+    if (existingFlight) {
+      awaitedFlights.push(existingFlight);
+      continue;
+    }
+
+    const lastFailedAt = failedCooldowns.get(entityKey);
+    if (lastFailedAt && now - lastFailedAt < RETRY_COOLDOWN_MS) {
+      continue;
+    }
+
+    const seedEntry = getValidSeedArtisanEntry(artisan, lang);
+    const missingFields: Record<string, unknown> = {};
+
+    if (
+      !seedEntry?.name &&
+      getCachedValue<string>('artisan', artisan.id, 'name', lang, artisan.name) === null
+    ) {
+      missingFields.name = artisan.name;
+    }
+    if (
+      !seedEntry?.workshopName &&
+      getCachedValue<string>(
+        'artisan',
+        artisan.id,
+        'workshop_name',
+        lang,
+        artisan.workshopName,
+      ) === null
+    ) {
+      missingFields.workshop_name = artisan.workshopName;
+    }
+    if (
+      !seedEntry?.craftTradition &&
+      getCachedValue<string>(
+        'artisan',
+        artisan.id,
+        'craft_tradition',
+        lang,
+        artisan.craftTradition,
+      ) === null
+    ) {
+      missingFields.craft_tradition = artisan.craftTradition;
+    }
+    if (
+      !seedEntry?.city &&
+      getCachedValue<string>('artisan', artisan.id, 'city', lang, artisan.city) === null
+    ) {
+      missingFields.city = artisan.city;
+    }
+    if (
+      !seedEntry?.state &&
+      getCachedValue<string>('artisan', artisan.id, 'state', lang, artisan.state) === null
+    ) {
+      missingFields.state = artisan.state;
+    }
+    if (
+      !seedEntry?.bio &&
+      getCachedValue<string>('artisan', artisan.id, 'bio', lang, artisan.bio) === null
+    ) {
+      missingFields.bio = artisan.bio;
+    }
+    if (
+      !seedEntry?.visitingHours &&
+      getCachedValue<string>(
+        'artisan',
+        artisan.id,
+        'visiting_hours',
+        lang,
+        artisan.visitingHours,
+      ) === null
+    ) {
+      missingFields.visiting_hours = artisan.visitingHours;
+    }
+
+    if (Object.keys(missingFields).length > 0) {
+      pendingEntities.push({
+        entityType: 'artisan',
+        entityId: artisan.id,
+        sourceLang: 'en',
+        fields: missingFields,
+      });
     }
   }
 
-  if (missingArtisans.length === 0 && missingProducts.length === 0) return;
-
-  // Step 1: Check Supabase read-only translation table before hitting Gemini
-  let dbWarmed = false;
-  if (missingArtisans.length > 0) {
-    const hit = await warmCacheFromSupabase(
-      'artisan',
-      missingArtisans.map((m) => m.artisan.id),
-      lang,
-      artisanHashes,
-    );
-    if (hit) dbWarmed = true;
+  if (pendingEntities.length === 0) {
+    if (awaitedFlights.length > 0) {
+      await Promise.allSettled(awaitedFlights);
+    }
+    return;
   }
-  if (missingProducts.length > 0) {
-    const hit = await warmCacheFromSupabase(
-      'product',
-      missingProducts.map((m) => m.product.id),
-      lang,
-      productHashes,
-    );
-    if (hit) dbWarmed = true;
-  }
-  if (dbWarmed) onUpdated();
 
-  // Step 2: Lazily request remaining uncached entities via Express (throttled & quota-safe)
-  const stillMissingArtisans = missingArtisans
-    .map((m) => ({
-      artisan: m.artisan,
-      fields: buildPendingArtisanFields(m.artisan, lang),
-    }))
-    .filter((m) => m.fields.length > 0);
+  const chunks: Array<{
+    chunk: TranslateEntityInput[];
+    chunkKeys: string[];
+    resolve: () => void;
+  }> = [];
 
-  const stillMissingProducts = missingProducts
-    .map((m) => ({
-      product: m.product,
-      fields: buildPendingProductFields(m.product, lang),
-    }))
-    .filter((m) => m.fields.length > 0);
-
-  let serverUpdated = false;
-  for (const item of stillMissingArtisans) {
-    if (Date.now() < apiCooldownUntil) break;
-    const ok = await requestEntityTranslationFromServer({
-      entityType: 'artisan',
-      entityId: item.artisan.id,
-      targetLang: lang,
-      fields: item.fields,
+  for (let i = 0; i < pendingEntities.length; i += ENTITIES_PER_BATCH) {
+    const chunk = pendingEntities.slice(i, i + ENTITIES_PER_BATCH);
+    const chunkKeys = chunk.map((e) => buildEntityLangKey(e.entityType, e.entityId, lang));
+    let resolveFn!: () => void;
+    const chunkPromise = new Promise<void>((resolve) => {
+      resolveFn = resolve;
     });
-    if (ok) serverUpdated = true;
+    for (const key of chunkKeys) {
+      inFlightEntityLang.set(key, chunkPromise);
+    }
+    chunks.push({ chunk, chunkKeys, resolve: resolveFn });
+    awaitedFlights.push(chunkPromise);
   }
 
-  for (const item of stillMissingProducts) {
-    if (Date.now() < apiCooldownUntil) break;
-    const ok = await requestEntityTranslationFromServer({
-      entityType: 'product',
-      entityId: item.product.id,
-      targetLang: lang,
-      fields: item.fields,
-    });
-    if (ok) serverUpdated = true;
+  // Process chunks sequentially to avoid bursting Gemini rate limits (429) on large catalogs
+  let abortRemaining = false;
+  for (let idx = 0; idx < chunks.length; idx += 1) {
+    const { chunk, chunkKeys, resolve } = chunks[idx];
+    try {
+      if (abortRemaining || Date.now() < quotaCooldownUntil) {
+        const ts = Date.now();
+        for (const key of chunkKeys) failedCooldowns.set(key, ts);
+        continue;
+      }
+
+      const outcome = await postTranslateBatch(lang, chunk);
+
+      if (outcome.translations.length > 0) {
+        const returnedFieldsByEntity = new Map<string, Set<string>>();
+        for (const rec of outcome.translations) {
+          setCachedRecord(rec);
+          const ek = buildEntityLangKey(rec.entityType, rec.entityId, lang);
+          let set = returnedFieldsByEntity.get(ek);
+          if (!set) {
+            set = new Set<string>();
+            returnedFieldsByEntity.set(ek, set);
+          }
+          set.add(rec.fieldName);
+        }
+
+        const ts = Date.now();
+        for (const entity of chunk) {
+          const ek = buildEntityLangKey(entity.entityType, entity.entityId, lang);
+          const returnedSet = returnedFieldsByEntity.get(ek);
+          const requestedFields = Object.keys(entity.fields);
+          const allReturned =
+            returnedSet !== undefined && requestedFields.every((f) => returnedSet.has(f));
+          if (allReturned) {
+            failedCooldowns.delete(ek);
+          } else {
+            failedCooldowns.set(ek, ts);
+          }
+        }
+
+        persistLocalCache();
+        onUpdated();
+      } else {
+        const ts = Date.now();
+        for (const key of chunkKeys) failedCooldowns.set(key, ts);
+      }
+
+      if (outcome.quotaExhausted) {
+        quotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+        abortRemaining = true;
+      } else if (outcome.networkError) {
+        abortRemaining = true;
+      }
+    } finally {
+      for (const key of chunkKeys) {
+        inFlightEntityLang.delete(key);
+      }
+      resolve();
+    }
   }
 
-  if (serverUpdated) {
-    onUpdated();
+  if (awaitedFlights.length > 0) {
+    await Promise.allSettled(awaitedFlights);
   }
 }
 
-/**
- * Lazily translates an AI Studio DesignBlueprint display payload while preserving
- * the canonical English/source blueprint cleanly.
- */
-export async function ensureBlueprintTranslation(params: {
+export function getLocalizedProduct(product: Product, lang: SupportedLanguage): Product {
+  if (!isTargetTranslationLanguage(lang)) return product;
+
+  const seedEntry = getValidSeedProductEntry(product, lang);
+  const dnaPayload = buildProductCraftDnaTranslatable(product);
+
+  const cachedTitle = getCachedValue<string>('product', product.id, 'title', lang, product.title);
+  const cachedSubtitle = getCachedValue<string>(
+    'product',
+    product.id,
+    'subtitle',
+    lang,
+    product.subtitle,
+  );
+  const cachedDescription = getCachedValue<string>(
+    'product',
+    product.id,
+    'description',
+    lang,
+    product.description,
+  );
+  const cachedDna = getCachedValue<Partial<CraftDNA>>(
+    'product',
+    product.id,
+    'craft_dna',
+    lang,
+    dnaPayload,
+  );
+
+  const nextTitle = cachedTitle || seedEntry?.title || product.title;
+  const nextSubtitle = cachedSubtitle || seedEntry?.subtitle || product.subtitle;
+  const nextDescription = cachedDescription || seedEntry?.description || product.description;
+  const sourceDna = cachedDna || seedEntry?.craftDna;
+
+  if (
+    nextTitle === product.title &&
+    nextSubtitle === product.subtitle &&
+    nextDescription === product.description &&
+    !sourceDna
+  ) {
+    return product;
+  }
+
+  return {
+    ...product,
+    title: nextTitle,
+    subtitle: nextSubtitle,
+    description: nextDescription,
+    craftDna: sourceDna
+      ? {
+          ...product.craftDna,
+          materials:
+            Array.isArray(sourceDna.materials) && sourceDna.materials.length > 0
+              ? sourceDna.materials
+              : product.craftDna.materials,
+          techniques:
+            Array.isArray(sourceDna.techniques) && sourceDna.techniques.length > 0
+              ? sourceDna.techniques
+              : product.craftDna.techniques,
+          origin:
+            typeof sourceDna.origin === 'string' && sourceDna.origin.trim()
+              ? sourceDna.origin
+              : product.craftDna.origin,
+          sustainabilityNote:
+            typeof sourceDna.sustainabilityNote === 'string' && sourceDna.sustainabilityNote.trim()
+              ? sourceDna.sustainabilityNote
+              : product.craftDna.sustainabilityNote,
+          massProducedContrast:
+            Array.isArray(sourceDna.massProducedContrast) &&
+            sourceDna.massProducedContrast.length > 0
+              ? sourceDna.massProducedContrast
+              : product.craftDna.massProducedContrast,
+        }
+      : product.craftDna,
+  };
+}
+
+export function getLocalizedArtisan(artisan: Artisan, lang: SupportedLanguage): Artisan {
+  if (!isTargetTranslationLanguage(lang)) return artisan;
+
+  const seedEntry = getValidSeedArtisanEntry(artisan, lang);
+
+  const nextName =
+    getCachedValue<string>('artisan', artisan.id, 'name', lang, artisan.name) ||
+    seedEntry?.name ||
+    artisan.name;
+  const nextWorkshopName =
+    getCachedValue<string>('artisan', artisan.id, 'workshop_name', lang, artisan.workshopName) ||
+    seedEntry?.workshopName ||
+    artisan.workshopName;
+  const nextCraftTradition =
+    getCachedValue<string>(
+      'artisan',
+      artisan.id,
+      'craft_tradition',
+      lang,
+      artisan.craftTradition,
+    ) ||
+    seedEntry?.craftTradition ||
+    artisan.craftTradition;
+  const nextCity =
+    getCachedValue<string>('artisan', artisan.id, 'city', lang, artisan.city) ||
+    seedEntry?.city ||
+    artisan.city;
+  const nextState =
+    getCachedValue<string>('artisan', artisan.id, 'state', lang, artisan.state) ||
+    seedEntry?.state ||
+    artisan.state;
+  const nextBio =
+    getCachedValue<string>('artisan', artisan.id, 'bio', lang, artisan.bio) ||
+    seedEntry?.bio ||
+    artisan.bio;
+  const nextVisitingHours =
+    getCachedValue<string>(
+      'artisan',
+      artisan.id,
+      'visiting_hours',
+      lang,
+      artisan.visitingHours,
+    ) ||
+    seedEntry?.visitingHours ||
+    artisan.visitingHours;
+
+  if (
+    nextName === artisan.name &&
+    nextWorkshopName === artisan.workshopName &&
+    nextCraftTradition === artisan.craftTradition &&
+    nextCity === artisan.city &&
+    nextState === artisan.state &&
+    nextBio === artisan.bio &&
+    nextVisitingHours === artisan.visitingHours
+  ) {
+    return artisan;
+  }
+
+  return {
+    ...artisan,
+    name: nextName,
+    workshopName: nextWorkshopName,
+    craftTradition: nextCraftTradition,
+    city: nextCity,
+    state: nextState,
+    bio: nextBio,
+    visitingHours: nextVisitingHours,
+  };
+}
+
+export async function ensureBlueprintTranslation({
+  blueprint,
+  lang,
+  onUpdated,
+}: {
   blueprint: DesignBlueprint | null;
   lang: SupportedLanguage;
   onUpdated: () => void;
 }): Promise<void> {
-  const { blueprint, lang, onUpdated } = params;
-  if (!blueprint) return;
-  const projection = extractTranslatableBlueprint(blueprint);
-  if (shouldSkipTranslationForField(projection, lang)) return;
+  if (!blueprint || !isTargetTranslationLanguage(lang)) return;
+  hydrateLocalCacheOnce();
 
-  const hash = computeContentSourceHash(projection);
-  if (lookupCachedFieldTranslation(hash, lang, projection, 'design_blueprint') !== null) {
+  if (Date.now() < quotaCooldownUntil) return;
+
+  const entityId = buildBlueprintEntityId(blueprint);
+  const payload = buildBlueprintTranslatable(blueprint);
+
+  if (getCachedValue('design_blueprint', entityId, 'design_blueprint', lang, payload) !== null) {
     return;
   }
-  if (Date.now() < apiCooldownUntil) return;
 
-  const entityId = `ai-blueprint-${hash.slice(0, 24)}`;
-  const inflightKey = `blueprint::${entityId}::${lang}`;
-  if (inFlightEntityLang.has(inflightKey)) return;
+  const flightKey = buildEntityLangKey('design_blueprint', entityId, lang);
+  const existingFlight = inFlightEntityLang.get(flightKey);
+  if (existingFlight) {
+    await existingFlight;
+    return;
+  }
 
-  inFlightEntityLang.add(inflightKey);
-  try {
-    const res = await fetch('/api/ai/translate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        entityType: 'product',
-        entityId,
-        targetLang: lang,
-        fields: [
+  const lastFailedAt = failedCooldowns.get(flightKey);
+  if (lastFailedAt && Date.now() - lastFailedAt < RETRY_COOLDOWN_MS) {
+    return;
+  }
+
+  const flight = (async () => {
+    try {
+      const token = await getSupabaseAccessToken();
+      const outcome = await postTranslateBatch(
+        lang,
+        [
           {
-            fieldName: 'design_blueprint',
-            value: projection,
-            mode: 'design_blueprint',
+            entityType: 'design_blueprint',
+            entityId,
+            sourceLang: 'en',
+            fields: { design_blueprint: payload },
           },
         ],
-      }),
-    });
-    if (!res.ok) {
-      if (res.status === 429) {
-        apiCooldownUntil = Date.now() + TRANSLATE_API_COOLDOWN_MS;
+        token,
+      );
+      if (outcome.translations.length > 0) {
+        for (const rec of outcome.translations) {
+          setCachedRecord(rec);
+        }
+        persistLocalCache();
+        failedCooldowns.delete(flightKey);
+        onUpdated();
+      } else {
+        failedCooldowns.set(flightKey, Date.now());
       }
-      return;
+      if (outcome.quotaExhausted) {
+        quotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+      }
+    } catch {
+      failedCooldowns.set(flightKey, Date.now());
+    } finally {
+      inFlightEntityLang.delete(flightKey);
     }
-    const data = (await res.json()) as {
-      code?: string;
-      fields?: Array<{
-        translatedValue: unknown;
-        status: string;
-        usedFallback: boolean;
-      }>;
-    };
-    if (data.code === 'QUOTA_EXHAUSTED' || data.code === 'RATE_LIMITED') {
-      apiCooldownUntil = Date.now() + TRANSLATE_API_COOLDOWN_MS;
-    }
-    const first = data.fields?.[0];
-    if (
-      first &&
-      first.status === 'ready' &&
-      !first.usedFallback &&
-      validateTranslatedFieldValue(projection, first.translatedValue, 'design_blueprint')
-    ) {
-      storeCachedFieldTranslation(hash, lang, first.translatedValue);
-      onUpdated();
-    }
-  } catch {
-    // Graceful fallback to original blueprint
-  } finally {
-    inFlightEntityLang.delete(inflightKey);
-  }
+  })();
+
+  inFlightEntityLang.set(flightKey, flight);
+  await flight;
+}
+
+export function getLocalizedBlueprint(
+  blueprint: DesignBlueprint,
+  lang: SupportedLanguage,
+): DesignBlueprint {
+  if (!isTargetTranslationLanguage(lang)) return blueprint;
+
+  const entityId = buildBlueprintEntityId(blueprint);
+  const payload = buildBlueprintTranslatable(blueprint);
+  const translated = getCachedValue<Partial<DesignBlueprint>>(
+    'design_blueprint',
+    entityId,
+    'design_blueprint',
+    lang,
+    payload,
+  );
+  if (!translated || typeof translated !== 'object') return blueprint;
+
+  return {
+    ...blueprint,
+    title: typeof translated.title === 'string' && translated.title ? translated.title : blueprint.title,
+    description:
+      typeof translated.description === 'string' && translated.description
+        ? translated.description
+        : blueprint.description,
+    handicraftType:
+      typeof translated.handicraftType === 'string' && translated.handicraftType
+        ? translated.handicraftType
+        : blueprint.handicraftType,
+    suggestedMaterial:
+      typeof translated.suggestedMaterial === 'string' && translated.suggestedMaterial
+        ? translated.suggestedMaterial
+        : blueprint.suggestedMaterial,
+    finishAndTexture:
+      typeof translated.finishAndTexture === 'string' && translated.finishAndTexture
+        ? translated.finishAndTexture
+        : blueprint.finishAndTexture,
+    primaryColorName:
+      typeof translated.primaryColorName === 'string' && translated.primaryColorName
+        ? translated.primaryColorName
+        : blueprint.primaryColorName,
+    secondaryColorName:
+      typeof translated.secondaryColorName === 'string' && translated.secondaryColorName
+        ? translated.secondaryColorName
+        : blueprint.secondaryColorName,
+    patternsAndDetails:
+      Array.isArray(translated.patternsAndDetails) && translated.patternsAndDetails.length > 0
+        ? translated.patternsAndDetails
+        : blueprint.patternsAndDetails,
+    traditionalInfluences:
+      Array.isArray(translated.traditionalInfluences) && translated.traditionalInfluences.length > 0
+        ? translated.traditionalInfluences
+        : blueprint.traditionalInfluences,
+    artisanInstructions:
+      typeof translated.artisanInstructions === 'string' && translated.artisanInstructions
+        ? translated.artisanInstructions
+        : blueprint.artisanInstructions,
+    previewReason:
+      typeof translated.previewReason === 'string' && translated.previewReason
+        ? translated.previewReason
+        : blueprint.previewReason,
+  };
 }

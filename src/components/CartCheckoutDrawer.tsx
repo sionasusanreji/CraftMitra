@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,11 +18,12 @@ import { useTranslation } from 'react-i18next';
 import { CraftArtwork } from './CraftArtwork';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { generateDemoPaymentReference } from '../lib/supabaseData';
-import type { CartItem, Order, PaymentMethod, UserSession } from '../types/craftmitra';
+import type { CartItem, Order, PaymentMethod, Product, UserSession } from '../types/craftmitra';
 
 interface CartCheckoutDrawerProps {
   isOpen: boolean;
   items: CartItem[];
+  localizedProducts?: Product[];
   currentUser: UserSession | null;
   checkoutStepSignal?: number;
   onRequireAuthForCheckout: () => void;
@@ -181,6 +182,7 @@ function writeStoredDelivery(user: UserSession | null, details: StoredDeliveryDe
 export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   isOpen,
   items,
+  localizedProducts,
   currentUser,
   checkoutStepSignal = 0,
   onRequireAuthForCheckout,
@@ -191,6 +193,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   onGoToOrders,
 }) => {
   const { t } = useTranslation();
+  const displayProductById = useMemo(
+    () => new Map((localizedProducts ?? []).map((p) => [p.id, p])),
+    [localizedProducts],
+  );
   const [step, setStep] = useState<'bag' | 'checkout' | 'confirm' | 'receipt'>('bag');
   const [buyerName, setBuyerName] = useState('');
   const [buyerEmail, setBuyerEmail] = useState('');
@@ -637,22 +643,26 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   })}
                 </p>
                 <div className="space-y-1.5 rounded-lg bg-[#F7F2E8] p-3 text-xs">
-                  {confirmedOrder.items.map((item, idx) => (
-                    <div key={`${item.productId}-${idx}`} className="flex justify-between gap-3">
-                      <span className="text-[#3E342B]">
-                        {item.title} × {item.quantity}
-                        {item.artisanName && (
-                          <span className="block text-[11px] text-[#6C5E52]">
-                            {t('cart.byArtist', { name: item.artisanName })}
-                            {item.workshopName ? ` · ${item.workshopName}` : ''}
-                          </span>
-                        )}
-                      </span>
-                      <span className="shrink-0 font-mono font-semibold tabular-nums text-[#3E342B]">
-                        ₹{(item.priceINR * item.quantity).toLocaleString('en-IN')}
-                      </span>
-                    </div>
-                  ))}
+                  {confirmedOrder.items.map((item, idx) => {
+                    const displayTitle =
+                      displayProductById.get(item.productId)?.title ?? item.title;
+                    return (
+                      <div key={`${item.productId}-${idx}`} className="flex justify-between gap-3">
+                        <span className="text-[#3E342B]">
+                          {displayTitle} × {item.quantity}
+                          {item.artisanName && (
+                            <span className="block text-[11px] text-[#6C5E52]">
+                              {t('cart.byArtist', { name: item.artisanName })}
+                              {item.workshopName ? ` · ${item.workshopName}` : ''}
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 font-mono font-semibold tabular-nums text-[#3E342B]">
+                          ₹{(item.priceINR * item.quantity).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    );
+                  })}
                   <div className="flex justify-between border-t border-[#DFD3BF] pt-2 text-sm font-semibold text-[#3E342B]">
                     <span>
                       {confirmedOrder.paymentStatus === 'COD Pending'
@@ -703,7 +713,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
             </div>
           ) : step === 'bag' ? (
             <div className="space-y-4">
-              {items.map((item) => (
+              {items.map((item) => {
+                const displayProduct =
+                  displayProductById.get(item.product.id) ?? item.product;
+                return (
                 <div
                   key={item.product.id}
                   className="flex gap-4 rounded-xl border border-[#DFD3BF] bg-white p-4"
@@ -711,7 +724,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   <div className="w-24 shrink-0 overflow-hidden rounded-lg">
                     <CraftArtwork
                       artworkKey={item.product.artworkKey}
-                      title={item.product.title}
+                      title={displayProduct.title}
                       imageDataUrl={item.product.imageDataUrl}
                     />
                   </div>
@@ -724,7 +737,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                           })}
                         </p>
                         <h4 className="font-display text-sm font-semibold text-[#3E342B]">
-                          {item.product.title}
+                          {displayProduct.title}
                         </h4>
                         {item.customNote && (
                           <p className="mt-1 text-xs text-[#8B5E3C]">
@@ -735,7 +748,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       <button
                         type="button"
                         onClick={() => onRemoveItem(item.product.id)}
-                        aria-label={t('cart.removeItemAria', { title: item.product.title })}
+                        aria-label={t('cart.removeItemAria', { title: displayProduct.title })}
                         className="text-[#6C5E52] hover:text-red-700"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -770,7 +783,8 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : step === 'confirm' ? (
             <div className="space-y-4">
@@ -795,11 +809,14 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   })}
                 </h3>
                 <div className="space-y-2 divide-y divide-[#E9DDC8] text-xs">
-                  {items.map((item) => (
+                  {items.map((item) => {
+                    const displayTitle =
+                      displayProductById.get(item.product.id)?.title ?? item.product.title;
+                    return (
                     <div key={item.product.id} className="flex items-start justify-between gap-3 pt-2 first:pt-0">
                       <div>
                         <p className="font-semibold text-[#3E342B]">
-                          {item.product.title} × {item.quantity}
+                          {displayTitle} × {item.quantity}
                         </p>
                         {item.customNote && (
                           <p className="mt-0.5 text-[11px] text-[#8B5E3C]">
@@ -811,7 +828,8 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         ₹{(item.product.priceINR * item.quantity).toLocaleString('en-IN')}
                       </span>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

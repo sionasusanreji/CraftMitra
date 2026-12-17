@@ -1,241 +1,152 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import type { SupportedLanguage } from '../types/craftmitra';
-
-export const SPEECH_LOCALE_BY_LANGUAGE: Record<SupportedLanguage, string> = {
-  en: 'en-IN',
-  hi: 'hi-IN',
-  kn: 'kn-IN',
-  ml: 'ml-IN',
-  ta: 'ta-IN',
-  te: 'te-IN',
-  bn: 'bn-IN',
-};
-
-export function getSpeechRecognitionLocale(lang: SupportedLanguage): string {
-  return SPEECH_LOCALE_BY_LANGUAGE[lang] ?? 'en-IN';
-}
+import { LANGUAGE_METADATA } from '../utils/translationUtils';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
-  confidence: number;
 }
 
 interface SpeechRecognitionResultLike {
   isFinal: boolean;
-  length: number;
-  [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionResultListLike {
-  length: number;
-  [index: number]: SpeechRecognitionResultLike;
+  0: SpeechRecognitionAlternativeLike;
 }
 
 interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: SpeechRecognitionResultListLike;
+  results: ArrayLike<SpeechRecognitionResultLike>;
 }
 
 interface SpeechRecognitionErrorEventLike {
   error?: string;
-  message?: string;
 }
 
 interface SpeechRecognitionLike {
   lang: string;
   interimResults: boolean;
-  continuous: boolean;
   maxAlternatives: number;
-  onstart: (() => void) | null;
+  continuous: boolean;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
-  abort: () => void;
 }
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
-function getSpeechRecognitionConstructor(): SpeechRecognitionCtor | null {
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (typeof window === 'undefined') return null;
   const win = window as unknown as {
     SpeechRecognition?: SpeechRecognitionCtor;
     webkitSpeechRecognition?: SpeechRecognitionCtor;
   };
-  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
-}
-
-export function isVoiceRecognitionSupported(): boolean {
-  return getSpeechRecognitionConstructor() !== null;
-}
-
-export function extractTranscriptFromResults(results: SpeechRecognitionResultListLike): string {
-  const parts: string[] = [];
-  for (let i = 0; i < results.length; i += 1) {
-    const item = results[i]?.[0]?.transcript?.trim();
-    if (item) parts.push(item);
-  }
-  return parts.join(' ').replace(/\s+/g, ' ').trim();
-}
-
-interface UseVoiceSearchOptions {
-  language: SupportedLanguage;
-  onTranscript: (text: string) => void;
-}
-
-export interface UseVoiceSearchResult {
-  isSupported: boolean;
-  isListening: boolean;
-  speechLocale: string;
-  error: string | null;
-  clearError: () => void;
-  startListening: () => void;
-  stopListening: () => void;
-  toggleListening: () => void;
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
 export function useVoiceSearch({
   language,
   onTranscript,
-}: UseVoiceSearchOptions): UseVoiceSearchResult {
-  const { t } = useTranslation();
-  const speechLocale = getSpeechRecognitionLocale(language);
-  const [isSupported] = useState<boolean>(() => isVoiceRecognitionSupported());
+}: {
+  language: SupportedLanguage;
+  onTranscript: (text: string) => void;
+}) {
   const [isListening, setIsListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const manualStopRef = useRef(false);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
 
-  const cleanupRecognition = useCallback((abortActive: boolean) => {
-    const active = recognitionRef.current;
-    if (!active) return;
-    active.onstart = null;
-    active.onresult = null;
-    active.onerror = null;
-    active.onend = null;
-    if (abortActive) {
-      try {
-        active.abort();
-      } catch {
-        // Ignore abort errors on cleanup
-      }
-    }
-    recognitionRef.current = null;
-  }, []);
+  const speechLocale = LANGUAGE_METADATA[language]?.speechLocale ?? 'en-IN';
+  const isSupported = Boolean(getSpeechRecognitionCtor());
 
   const stopListening = useCallback(() => {
-    manualStopRef.current = true;
-    const active = recognitionRef.current;
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore already-stopped recognition errors
+    }
+    recognitionRef.current = null;
     setIsListening(false);
-    if (!active) return;
-    try {
-      active.stop();
-    } catch {
-      cleanupRecognition(true);
-    }
-  }, [cleanupRecognition]);
+  }, []);
 
-  const startListening = useCallback(() => {
-    const Ctor = getSpeechRecognitionConstructor();
-    if (!Ctor) {
-      setError(t('search.voiceUnsupported'));
-      return;
-    }
-
-    cleanupRecognition(true);
-    manualStopRef.current = false;
+  const clearError = useCallback(() => {
     setError(null);
-
-    try {
-      const recognition = new Ctor();
-      recognition.lang = speechLocale;
-      recognition.interimResults = true;
-      recognition.continuous = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => {
-        setIsListening(true);
-        setError(null);
-      };
-
-      recognition.onresult = (event) => {
-        const transcript = extractTranscriptFromResults(event.results);
-        if (transcript) {
-          onTranscriptRef.current(transcript);
-        }
-      };
-
-      recognition.onerror = (event) => {
-        const code = event?.error || 'unknown';
-        if (code === 'aborted' && manualStopRef.current) {
-          return;
-        }
-        setIsListening(false);
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setError(t('search.voicePermissionDenied'));
-        } else if (code === 'no-speech') {
-          setError(t('search.voiceNoSpeech'));
-        } else if (code === 'audio-capture') {
-          setError(t('search.voiceNoMicrophone'));
-        } else if (code === 'network') {
-          setError(t('search.voiceNetworkError'));
-        } else if (code !== 'aborted') {
-          setError(t('search.voiceGenericError'));
-        }
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        cleanupRecognition(false);
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch {
-      setIsListening(false);
-      cleanupRecognition(false);
-      setError(t('search.voiceGenericError'));
-    }
-  }, [cleanupRecognition, speechLocale, t]);
+  }, []);
 
   const toggleListening = useCallback(() => {
     if (isListening) {
       stopListening();
-    } else {
-      startListening();
+      return;
     }
-  }, [isListening, startListening, stopListening]);
 
-  // Ensure changing the selected UI language stops any previous-locale session cleanly
-  useEffect(() => {
-    if (recognitionRef.current) {
-      manualStopRef.current = true;
-      setIsListening(false);
-      cleanupRecognition(true);
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setError('Voice search is not supported in this browser.');
+      return;
     }
+
     setError(null);
-  }, [speechLocale, cleanupRecognition]);
+    try {
+      const recognition = new Ctor();
+      recognition.lang = speechLocale;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      recognition.continuous = false;
+
+      recognition.onresult = (event) => {
+        const parts: string[] = [];
+        for (let i = 0; i < event.results.length; i += 1) {
+          const item = event.results[i];
+          if (item && item[0]?.transcript) {
+            parts.push(item[0].transcript);
+          }
+        }
+        const combined = parts.join(' ').trim();
+        if (combined) {
+          onTranscriptRef.current(combined);
+        }
+      };
+
+      recognition.onerror = (event) => {
+        if (event.error && event.error !== 'aborted') {
+          setError(`Voice input error (${event.error}).`);
+        }
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = recognition;
+      setIsListening(true);
+      recognition.start();
+    } catch {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setError('Unable to start microphone voice search.');
+    }
+  }, [isListening, speechLocale, stopListening]);
 
   useEffect(() => {
     return () => {
-      manualStopRef.current = true;
-      cleanupRecognition(true);
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore cleanup errors
+      }
+      recognitionRef.current = null;
     };
-  }, [cleanupRecognition]);
+  }, []);
 
   return {
-    isSupported,
     isListening,
     speechLocale,
     error,
-    clearError: () => setError(null),
-    startListening,
-    stopListening,
+    isSupported,
     toggleListening,
+    stopListening,
+    clearError,
   };
 }

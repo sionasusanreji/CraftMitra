@@ -1,7 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { Artisan, CustomOrderRequest, Order } from '../types/craftmitra';
+import type { Artisan, CustomOrderRequest, Order, Product } from '../types/craftmitra';
 import { CustomOrderCard, RegularOrderCard } from './OrderTrackingCards';
 
 interface OrderTrackingDrawerProps {
@@ -9,6 +9,7 @@ interface OrderTrackingDrawerProps {
   orders: Order[];
   customRequests: CustomOrderRequest[];
   artisans: Artisan[];
+  products?: Product[];
   onClose: () => void;
 }
 
@@ -17,6 +18,7 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
   orders,
   customRequests,
   artisans,
+  products,
   onClose,
 }) => {
   const { t } = useTranslation();
@@ -77,7 +79,7 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
             ) : (
               <div className="space-y-4">
                 {orders.map((order) => (
-                  <RegularOrderCard key={order.id} order={order} artisans={artisans} />
+                  <RegularOrderCard key={order.id} order={order} artisans={artisans} products={products} />
                 ))}
               </div>
             )}

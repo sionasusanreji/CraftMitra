@@ -7,6 +7,8 @@ import type { Artisan, Product } from '../types/craftmitra';
 interface ArtisanProfileModalProps {
   artisan: Artisan;
   products: Product[];
+  localizedArtisan?: Artisan;
+  localizedProducts?: Product[];
   onClose: () => void;
   onSelectProduct: (product: Product) => void;
 }
@@ -14,10 +16,14 @@ interface ArtisanProfileModalProps {
 export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
   artisan,
   products,
+  localizedArtisan,
+  localizedProducts,
   onClose,
   onSelectProduct,
 }) => {
   const { t } = useTranslation();
+  const displayArtisan = localizedArtisan ?? artisan;
+  const displayProductById = new Map((localizedProducts ?? products).map((p) => [p.id, p]));
   const artisanProducts = products.filter((p) => p.artisanId === artisan.id);
 
   return (
@@ -30,7 +36,7 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
       <div className="relative max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-[#DFD3BF] bg-[#F7F2E8] shadow-xl">
         <div className="sticky top-0 z-20 flex items-center justify-between border-b border-[#DFD3BF] bg-[#F7F2E8] px-6 py-4">
           <p className="text-xs text-[#6C5E52]">
-            {t(`common.galleryTypes.${artisan.galleryType}`, { defaultValue: artisan.galleryType })} · {artisan.city}, {artisan.state}
+            {t(`common.galleryTypes.${artisan.galleryType}`, { defaultValue: artisan.galleryType })} · {displayArtisan.city}, {displayArtisan.state}
           </p>
           <button
             type="button"
@@ -47,7 +53,7 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
             <div className="overflow-hidden rounded-xl border border-[#DFD3BF] md:col-span-5">
               <CraftArtwork
                 artworkKey={artisan.portraitKey}
-                title={artisan.name}
+                title={displayArtisan.name}
                 aspectClass="aspect-[4/3] h-full"
               />
             </div>
@@ -55,13 +61,13 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
             <div className="flex flex-col justify-between rounded-xl border border-[#DFD3BF] bg-white p-6 md:col-span-7">
               <div>
                 <p className="text-xs font-medium text-[#8B5E3C]">
-                  {artisan.craftTradition}
+                  {displayArtisan.craftTradition}
                 </p>
                 <h2 id="artisan-modal-title" className="mt-1 font-display text-2xl font-semibold text-[#3E342B]">
-                  {artisan.name}
+                  {displayArtisan.name}
                 </h2>
-                <p className="text-sm font-medium text-[#6C5E52]">{artisan.workshopName}</p>
-                <p className="mt-4 text-sm leading-relaxed text-[#3E342B]">{artisan.bio}</p>
+                <p className="text-sm font-medium text-[#6C5E52]">{displayArtisan.workshopName}</p>
+                <p className="mt-4 text-sm leading-relaxed text-[#3E342B]">{displayArtisan.bio}</p>
               </div>
 
               <div className="mt-6 grid grid-cols-2 gap-4 border-t border-[#E9DDC8] pt-4 text-xs">
@@ -78,7 +84,7 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
                   <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5E3C]" />
                   <div>
                     <p className="text-[#6C5E52]">{t('directory.studioVisitsLabel')}</p>
-                    <p className="font-medium text-[#3E342B]">{artisan.visitingHours}</p>
+                    <p className="font-medium text-[#3E342B]">{displayArtisan.visitingHours}</p>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
@@ -86,7 +92,7 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
                   <div>
                     <p className="text-[#6C5E52]">{t('directory.clusterOriginLabel')}</p>
                     <p className="font-medium text-[#3E342B]">
-                      {artisan.city}, {artisan.state}
+                      {displayArtisan.city}, {displayArtisan.state}
                     </p>
                   </div>
                 </div>
@@ -105,10 +111,12 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
 
           <div className="mt-8">
             <h3 className="font-display text-lg font-semibold text-[#3E342B]">
-              {t('directory.worksByArtisan', { name: artisan.name, count: artisanProducts.length })}
+              {t('directory.worksByArtisan', { name: displayArtisan.name, count: artisanProducts.length })}
             </h3>
             <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3">
-              {artisanProducts.map((product) => (
+              {artisanProducts.map((product) => {
+                const displayProduct = displayProductById.get(product.id) ?? product;
+                return (
                 <button
                   key={product.id}
                   type="button"
@@ -120,7 +128,7 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
                 >
                   <CraftArtwork
                     artworkKey={product.artworkKey}
-                    title={product.title}
+                    title={displayProduct.title}
                     imageDataUrl={product.imageDataUrl}
                   />
                   <div className="p-4">
@@ -130,14 +138,15 @@ export const ArtisanProfileModal: React.FC<ArtisanProfileModalProps> = ({
                         : t(`common.categories.${product.category}`, { defaultValue: product.category })}
                     </p>
                     <p className="mt-0.5 font-display text-base font-semibold text-[#3E342B] group-hover:text-[#8B5E3C]">
-                      {product.title}
+                      {displayProduct.title}
                     </p>
                     <p className="mt-2 font-mono text-sm font-medium tabular-nums text-[#3E342B]">
                       ₹{product.priceINR.toLocaleString('en-IN')}
                     </p>
                   </div>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

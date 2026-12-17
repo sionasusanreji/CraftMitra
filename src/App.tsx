@@ -422,6 +422,20 @@ export default function App() {
     });
   }, [currentLanguage, artisans, products]);
 
+  useEffect(() => {
+    if (currentLanguage === 'en' || typeof window === 'undefined') return;
+    const handleOnline = () => {
+      void ensureCatalogTranslations({
+        lang: currentLanguage,
+        artisans,
+        products,
+        onUpdated: () => setTranslationVersion((v) => v + 1),
+      });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [currentLanguage, artisans, products]);
+
   const displayArtisans = useMemo(
     () => artisans.map((a) => getLocalizedArtisan(a, currentLanguage)),
     [artisans, currentLanguage, translationVersion],
@@ -3510,7 +3524,7 @@ export default function App() {
                               title={
                                 isOwnListing
                                   ? t('common.cannotAddOwnListing')
-                                  : t('common.addProductToCartAria', { title: item.title })
+                                  : t('common.addProductToCartAria', { title: displayItem.title })
                               }
                               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                                 isOwnListing
@@ -3587,6 +3601,7 @@ export default function App() {
       <CartCheckoutDrawer
         isOpen={cartOpen}
         items={cart}
+        localizedProducts={displayProducts}
         currentUser={currentUser}
         checkoutStepSignal={checkoutStepSignal}
         onRequireAuthForCheckout={() =>
@@ -3607,6 +3622,7 @@ export default function App() {
         orders={orders}
         customRequests={customRequests}
         artisans={displayArtisans}
+        products={displayProducts}
         onClose={() => setTrackingOpen(false)}
       />
 

@@ -27,6 +27,8 @@ export type ProductDetailTab = 'overview' | '3d' | 'custom-ai';
 interface ProductDetailModalProps {
   product: Product;
   artisan?: Artisan;
+  localizedProduct?: Product;
+  localizedArtisan?: Artisan;
   artisans: Artisan[];
   currentUser?: UserSession | null;
   initialTab?: ProductDetailTab;
@@ -57,6 +59,8 @@ interface ProductDetailModalProps {
 export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   product,
   artisan,
+  localizedProduct,
+  localizedArtisan,
   artisans,
   currentUser = null,
   initialTab = 'overview',
@@ -67,6 +71,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onNavigateOrders,
 }) => {
   const { t } = useTranslation();
+  const displayProduct = localizedProduct ?? product;
+  const displayArtisan = localizedArtisan ?? artisan;
   const [activeTab, setActiveTab] = useState<ProductDetailTab>(initialTab);
   const [customNote, setCustomNote] = useState('');
   const [addedFeedback, setAddedFeedback] = useState(false);
@@ -168,13 +174,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 {activeTab === '3d' ? (
                   <Craft3DViewer
                     config={product.threeDConfig}
-                    title={product.title}
+                    title={displayProduct.title}
                     heightClass="h-[420px]"
                   />
                 ) : (
                   <CraftArtwork
                     artworkKey={product.artworkKey}
-                    title={product.title}
+                    title={displayProduct.title}
                     imageDataUrl={product.imageDataUrl}
                     aspectClass="aspect-[4/3]"
                   />
@@ -205,7 +211,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       {t('product.rawMaterialsLabel')}
                     </p>
                     <ul className="mt-1.5 space-y-1 text-sm text-[#6C5E52]">
-                      {product.craftDna.materials.map((m) => (
+                      {displayProduct.craftDna.materials.map((m) => (
                         <li key={m} className="flex items-start gap-2">
                           <Layers className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
                           <span>{m}</span>
@@ -219,7 +225,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       {t('product.traditionalTechniques')}
                     </p>
                     <ul className="mt-1.5 space-y-1 text-sm text-[#6C5E52]">
-                      {product.craftDna.techniques.map((tech) => (
+                      {displayProduct.craftDna.techniques.map((tech) => (
                         <li key={tech} className="flex items-start gap-2">
                           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#8B5E3C]" />
                           <span>{tech}</span>
@@ -259,7 +265,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     <div>
                       <span className="font-semibold">{t('product.trashImpactLabel')} </span>
                       <span>
-                        {product.craftDna.sustainabilityNote}
+                        {displayProduct.craftDna.sustainabilityNote}
                         {product.craftDna.wasteDivertedKg
                           ? t('product.reclaimedKgParens', {
                               kg: product.craftDna.wasteDivertedKg,
@@ -287,7 +293,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E9DDC8] bg-white">
-                        {product.craftDna.massProducedContrast.map((row, idx) => (
+                        {displayProduct.craftDna.massProducedContrast.map((row, idx) => (
                           <tr key={idx}>
                             <td className="px-3 py-2.5 font-medium text-[#3E342B]">
                               {row.craftMitra}
@@ -316,9 +322,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   id="pdp-title"
                   className="mt-1.5 font-display text-2xl font-semibold text-[#3E342B]"
                 >
-                  {product.title}
+                  {displayProduct.title}
                 </h2>
-                <p className="mt-1 text-sm text-[#6C5E52]">{product.subtitle}</p>
+                <p className="mt-1 text-sm text-[#6C5E52]">{displayProduct.subtitle}</p>
 
                 <div className="mt-4 flex items-baseline justify-between border-y border-[#E9DDC8] py-4">
                   <span className="font-mono text-2xl font-semibold tabular-nums text-[#3E342B]">
@@ -330,10 +336,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </div>
 
                 <p className="mt-4 text-sm leading-relaxed text-[#3E342B]">
-                  {product.description}
+                  {displayProduct.description}
                 </p>
 
-                {artisan && (
+                {artisan && displayArtisan && (
                   <div className="mt-5 rounded-lg border border-[#DFD3BF] bg-[#F7F2E8] p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
@@ -343,12 +349,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                           })}
                         </p>
                         <p className="font-display text-base font-semibold text-[#3E342B]">
-                          {artisan.name}
+                          {displayArtisan.name}
                         </p>
                         <p className="mt-0.5 flex items-center gap-1 text-xs text-[#6C5E52]">
                           <MapPin className="h-3.5 w-3.5" />
                           <span>
-                            {artisan.workshopName} · {artisan.city}, {artisan.state}
+                            {displayArtisan.workshopName} · {displayArtisan.city}, {displayArtisan.state}
                           </span>
                         </p>
                       </div>

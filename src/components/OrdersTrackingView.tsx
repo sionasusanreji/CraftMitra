@@ -1,11 +1,12 @@
 import React from 'react';
-import type { Artisan, CustomOrderRequest, Order } from '../types/craftmitra';
+import type { Artisan, CustomOrderRequest, Order, Product } from '../types/craftmitra';
 import { CustomOrderCard, RegularOrderCard } from './OrderTrackingCards';
 
 interface OrdersTrackingViewProps {
   orders: Order[];
   customRequests: CustomOrderRequest[];
   artisans: Artisan[];
+  products?: Product[];
   onBackToMarket: () => void;
 }
 
@@ -13,6 +14,7 @@ export const OrdersTrackingView: React.FC<OrdersTrackingViewProps> = ({
   orders,
   customRequests,
   artisans,
+  products,
   onBackToMarket,
 }) => {
   return (
@@ -56,7 +58,7 @@ export const OrdersTrackingView: React.FC<OrdersTrackingViewProps> = ({
         ) : (
           <div className="space-y-5">
             {orders.map((order) => (
-              <RegularOrderCard key={order.id} order={order} artisans={artisans} />
+              <RegularOrderCard key={order.id} order={order} artisans={artisans} products={products} />
             ))}
           </div>
         )}
